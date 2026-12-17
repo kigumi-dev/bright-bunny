@@ -1,15 +1,15 @@
 import test from std/test
+import text from std/text
 import fit from github.com/kigumi-dev/exp/ansi
 import keys from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
-import uni from github.com/kigumi-dev/exp/unicode
 
 type M = | Noop
 
 fn shape(lines: &Array[String], cols: Int, rows: Int) -> Void! {
     test.expectEq(lines.len(), rows.toUsize() || 0)?
     for l in lines {
-        test.expectEq(uni.stringWidth(&l), cols)?
+        test.expectEq(text.stringWidth(l), cols)?
     }
 }
 
@@ -191,7 +191,8 @@ test "a control character does not leave the row short" {
     let n: Node[Int] = Node.Text("a\tb")
     let lines = render(&n, 5, 1, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "a b  ")?
-    test.expectEq(uni.stringWidth(&(lines.get(0) || "")), 5)?
+    let line0 = lines.get(0) || ""
+    test.expectEq(text.stringWidth(line0), 5)?
 }
 
 test "carriage return, backspace and bell are neutralised" {

@@ -1,4 +1,8 @@
-ModuleLock { format: "1", resolver: "ordered-v1", inputs: "h1:908598d44c91f41453b5d842c748a5c369ed6b050077d46bc6c1f4c566750486" }
+ModuleLock {
+    format: "1"
+    resolver: "ordered-v1"
+    inputs: "h1:dce901ef8dff882fd062631fd3d7f110a5d6a999473d7f4f92134be8b0e716c6"
+}
 
 Lock {
     name: "github.com/kigumi-dev/exp/ansi"

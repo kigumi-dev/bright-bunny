@@ -1,4 +1,8 @@
-ModuleLock { format: "1", resolver: "ordered-v1", inputs: "h1:53d31ed90f19fa309b2371deb3e1fe850e7d719d815af6d399a2b218c84621c3" }
+ModuleLock {
+    format: "1"
+    resolver: "ordered-v1"
+    inputs: "h1:53d31ed90f19fa309b2371deb3e1fe850e7d719d815af6d399a2b218c84621c3"
+}
 
 Lock {
     name: "github.com/kigumi-dev/bright-bunny"

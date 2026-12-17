@@ -9,11 +9,6 @@ Require {
 }
 
 Require {
-    name: "github.com/kigumi-dev/exp/unicode"
-    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
-}
-
-Require {
     name: "github.com/kigumi-dev/exp/style"
     version: "01600316bd64f6aaf28f4fb79864fb79fe458c93"
 }

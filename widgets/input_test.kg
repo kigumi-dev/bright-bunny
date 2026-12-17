@@ -1,12 +1,12 @@
 import test from std/test
+import text from std/text
 import tui from github.com/kigumi-dev/bright-bunny
 import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
-import uni from github.com/kigumi-dev/exp/unicode
 
 pure fn typed(i: Input, s: String) -> Input {
     let mut out = i
-    for c in uni.graphemes(&s) {
+    for c in text.graphemes(s) {
         out = inputStep(out, InputMsg.Put(c))
     }
     out

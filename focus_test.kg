@@ -3,7 +3,6 @@ import test from std/test
 import text from std/text
 import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
-import uni from github.com/kigumi-dev/exp/unicode
 
 // --------------------------------------------------------------- the widget
 // A text field. Nothing here knows the app exists; it is told whether it holds
@@ -49,7 +48,7 @@ pure fn fldView(f: &Fld, label: String, on: Bool) -> Node[FldMsg] {
     let line: Node[FldMsg] = styled(Node.Text("${label}${f.text}"), paint)
     // The caret is asked for either way: a stop that is not on cannot park the
     // cursor, so there is nothing to guard here.
-    let body: Node[FldMsg] = cursorAt(line, uni.stringWidth(&label) + uni.stringWidth(&f.text), 0)
+    let body: Node[FldMsg] = cursorAt(line, text.stringWidth(label) + text.stringWidth(f.text), 0)
     focus(onKey(body, fldKey), on)
 }
 

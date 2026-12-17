@@ -425,7 +425,7 @@ fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[T
             }
             let next = stepPast(t.at, t.ms, now)
             let _ = timers.withMut(i, (x: &mut Timer) => {
-                x = Timer {
+                *x = Timer {
                     ms: t.ms
                     nth: t.nth
                     at: next

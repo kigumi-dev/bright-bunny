@@ -1,4 +1,5 @@
 import fs from std/fs
+import {Path} from std/path
 import os from std/os
 import time from std/time
 import escape from github.com/kigumi-dev/exp/ansi
@@ -48,14 +49,14 @@ pub interface Backend {
 @impl(Backend)
 pub type Live = {
     host os.Host
-    origin time.Monotonic
+    origin time.Instant
 }
 
 /// Builds the live backend. `run` installs the signal watches.
 pub fn live(host: os.Host) -> Live {
     Live {
         host: host
-        origin: time.monotonic()
+        origin: time.Instant.now()
     }
 }
 
@@ -83,11 +84,11 @@ pub fn Live.resized(self) -> Bool {
 }
 
 pub fn Live.nowMs(self) -> i64 {
-    time.monotonic().diffMillis(self.origin)
+    self.origin.elapsed().asMillis()
 }
 
 pub fn Live.readFile(self, path: String) -> String! {
-    self.host.files().read(fs.Path.fromString(path)?)
+    self.host.files().read(Path.fromString(path)?)
 }
 
 /// Leaves the alt screen and raw mode, runs the program, then takes both back.

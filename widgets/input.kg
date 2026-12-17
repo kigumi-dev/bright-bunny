@@ -3,7 +3,6 @@ import tui from github.com/kigumi-dev/bright-bunny
 import fit from github.com/kigumi-dev/exp/ansi
 import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
-import uni from github.com/kigumi-dev/exp/unicode
 
 /// A one-line text field. The caret counts grapheme clusters rather than bytes
 /// or scalars, so it steps over what the reader sees as one character.
@@ -29,7 +28,7 @@ pub pure fn input(s: String) -> Input {
 }
 
 pub pure fn clusters(s: &String) -> Array[String] {
-    uni.graphemes(s)
+    text.graphemes(s.concat(""))
 }
 
 /// How many terminal cells the text before the caret takes. Not the caret
@@ -41,7 +40,7 @@ pub pure fn caretCol(i: &Input) -> Int {
         if (n.toInt() || 0) >= i.caret {
             break
         }
-        w = w + (cs.with(n, (c: &String) => uni.clusterWidth(c)) || 0)
+        w = w + (cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0)
     }
     w
 }
@@ -177,7 +176,7 @@ pub pure fn inputLook() -> InputLook {
 pure fn window(cs: &Array[String], caret: Int, cells: Int) -> Int {
     let mut total = 0
     for n in 0..cs.len() {
-        total = total + (cs.with(n, (c: &String) => uni.clusterWidth(c)) || 0)
+        total = total + (cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0)
     }
     if cells <= 0 || total <= cells {
         return 0
@@ -187,7 +186,7 @@ pure fn window(cs: &Array[String], caret: Int, cells: Int) -> Int {
         if (n.toInt() || 0) >= caret {
             break
         }
-        before = before + (cs.with(n, (c: &String) => uni.clusterWidth(c)) || 0)
+        before = before + (cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0)
     }
     // One cell past the last column is where the caret sits after the final
     // cluster, so the window has to reach it as well as the text.
@@ -201,7 +200,7 @@ pure fn cutFrom(cs: &Array[String], skip: Int) -> String {
     let mut seen = 0
     let mut out = ""
     for n in 0..cs.len() {
-        let w = cs.with(n, (c: &String) => uni.clusterWidth(c)) || 0
+        let w = cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0
         if seen >= skip {
             out = out.concat(cs.with(n, (c: &String) => c.concat("")) || "")
         }
