@@ -1,19 +1,28 @@
 Module {
     name: "github.com/kigumi-dev/bright-bunny"
-    kigumi: "0.1"
 }
+
+Toolchain {
+    kigumi: Kigumi {
+        version: ">=0.1"
+    }
+    zig: Zig {
+        version: "0.17.0"
+    }
+}
+
 
 Require {
     name: "github.com/kigumi-dev/exp/ansi"
-    version: "6aaacde89c75dc5be97fb4834430fe8e9d395784"
+    version: "sha1-bf+LJK/PizqLs481EbgAKMAW/Bk="
 }
 
 Require {
     name: "github.com/kigumi-dev/exp/style"
-    version: "01600316bd64f6aaf28f4fb79864fb79fe458c93"
+    version: "sha1-bf+LJK/PizqLs481EbgAKMAW/Bk="
 }
 
 Require {
     name: "github.com/kigumi-dev/exp/term"
-    version: "7b7a5fc7b7329386d72749a65400404743000ba2"
+    version: "sha1-bf+LJK/PizqLs481EbgAKMAW/Bk="
 }
