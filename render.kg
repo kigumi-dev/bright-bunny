@@ -169,18 +169,21 @@ pure fn shares[M](kids: &Array[Node[M]], total: Int) -> Array[Int] {
         } else {
             let exact = spare * w
             let got = exact / weightSum
-            let _ = out.takeAt(i)
-            let _ = out.insertAt(i, got)
+            let _ = out.withMut(i, (x: &mut Int) => {
+                *x = got
+            })
             extra = extra - got
             rest.push(exact % weightSum)
         }
     }
     for n in 0..extra {
         if biggest(&rest) is Some(at) {
-            let old = out.takeAt(at) || 0
-            let _ = out.insertAt(at, old + 1)
-            let _ = rest.takeAt(at)
-            let _ = rest.insertAt(at, -1)
+            let _ = out.withMut(at, (x: &mut Int) => {
+                *x = *x + 1
+            })
+            let _ = rest.withMut(at, (x: &mut Int) => {
+                *x = -1
+            })
         }
     }
     out

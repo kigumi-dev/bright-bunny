@@ -1,3 +1,4 @@
+import io from std/io
 import os from std/os
 import tui from github.com/kigumi-dev/bright-bunny
 import sty from github.com/kigumi-dev/exp/style
@@ -81,28 +82,22 @@ pure fn firstLine(s: &String) -> String {
     parts.get(0) || ""
 }
 
-pure fn view(m: Model) -> tui.Viewed[Model, Msg] {
+pure fn view(m: &Model) -> tui.Node[Msg] {
     let body: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.Node.Text(""), tui.styled(tui.Node.Text("  ${m.log}"), sty.plain().withBold(true)), tui.Node.Text(""), tui.styled(tui.Node.Text("  After has fired ${m.ticks} time(s)"), sty.plain().withDim(true))))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" bright-bunny — effects "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" r read   s spawn   p print   q quit "), sty.plain().withDim(true))
     let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
-    let node: tui.Node[Msg] = screen
+    screen
         |> tui.onKeyName("r", Msg.Ask)
         |> tui.onKeyName("s", Msg.Launch)
         |> tui.onKeyName("p", Msg.Shout)
         |> tui.onKeyName("q", Msg.Leave)
         |> tui.onKeyName("ctrl+c", Msg.Leave)
-    tui.Viewed {
-        node: node
-        model: m
-    }
 }
 
-pure fn subs(m: Model) -> tui.Sourced[Model, Msg] {
-    tui.Sourced {
-        subs: tui.Sub.NoSub
-        model: m
-    }
+pure fn subs(m: &Model) -> tui.Sub[Msg] {
+    let _ = m
+    tui.Sub.NoSub
 }
 
 fn main(host: os.Host) -> Void! {
@@ -112,7 +107,8 @@ fn main(host: os.Host) -> Void! {
         view: view
         subs: subs
     })?
-    // `run` gives the model back, so the app's last word can be printed where
+    // `run` gives the model back, so the app's last word can be written where
     // the shell will keep it.
-    print "${last.log}"
+    let mut out = host.stdout()
+    io.writeAll(&mut out, "${last.log}\n".toBytes())?
 }

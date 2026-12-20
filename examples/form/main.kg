@@ -97,18 +97,13 @@ pure fn layout(m: &Model) -> tui.Node[Msg] {
         |> tui.onKeyName("ctrl+c", Msg.Leave)
 }
 
-pure fn view(m: Model) -> tui.Viewed[Model, Msg] {
-    tui.Viewed {
-        node: layout(&m)
-        model: m
-    }
+pure fn view(m: &Model) -> tui.Node[Msg] {
+    layout(m)
 }
 
-pure fn subs(m: Model) -> tui.Sourced[Model, Msg] {
-    tui.Sourced {
-        subs: tui.Sub.NoSub
-        model: m
-    }
+pure fn subs(m: &Model) -> tui.Sub[Msg] {
+    let _ = m
+    tui.Sub.NoSub
 }
 
 fn main(host: os.Host) -> Void! {

@@ -63,29 +63,23 @@ pure fn countStyle(n: Int) -> sty.Style {
     base
 }
 
-pure fn view(m: Model) -> tui.Viewed[Model, Msg] {
+pure fn view(m: &Model) -> tui.Node[Msg] {
     let body: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.Node.Text(""), tui.styled(tui.Node.Text("  count   ${m.count}"), countStyle(m.count)), tui.styled(tui.Node.Text("  ticks   ${m.ticks}"), sty.plain().withDim(true)), tui.Node.Text("  emoji   \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{1f1ef}\u{1f1f5} \u{1f44d}\u{1f3fd}")))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" kigumi tui — counter "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" +/- change   r reset   q quit "), sty.plain().withDim(true))
     let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
-    let node: tui.Node[Msg] = screen
+    screen
         |> tui.onKeyName("+", Msg.Increment)
         |> tui.onKeyName("-", Msg.Decrement)
         |> tui.onKeyName("r", Msg.Reset)
         |> tui.onKeyName("q", Msg.Leave)
         |> tui.onKeyName("ctrl+c", Msg.Leave)
         |> tui.onPaste((t: String) => Some(Msg.Pasted(t)))
-    tui.Viewed {
-        node: node
-        model: m
-    }
 }
 
-pure fn subs(m: Model) -> tui.Sourced[Model, Msg] {
-    tui.Sourced {
-        subs: tui.Sub.Every(1000, () => Msg.Tick)
-        model: m
-    }
+pure fn subs(m: &Model) -> tui.Sub[Msg] {
+    let _ = m
+    tui.Sub.Every(1000, () => Msg.Tick)
 }
 
 fn main(host: os.Host) -> Void! {

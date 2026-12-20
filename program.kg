@@ -76,11 +76,7 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
     // One deadline per flattened subscription, so a slow ticker is not starved
     // by a fast one. Seeded before the first read, or that read would wait the
     // whole idle timeout however short the app's shortest interval is.
-    let Sourced {
-        subs: initialSubs
-        model: afterSubs
-    } = (app.subs)(model)
-    model = afterSubs
+    let initialSubs = (app.subs)(&model)
     let mut timers = schedule(&flatten(&initialSubs), &Array.empty[Timer](), b.nowMs())
 
     // The size is handed over once before the first frame, as bubbletea does
@@ -174,11 +170,7 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
             }
             b.write(escape.clearScreen())?
         }
-        let Viewed {
-            node: view
-            model: afterView
-        } = (app.view)(model)
-        model = afterView
+        let mut view = (app.view)(&model)
         let Frame {
             lines: nextFrame
             wrote: wrote
@@ -204,13 +196,9 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
             if quit {
                 break
             }
-            let Viewed {
-                node: live
-                model: back
-            } = (app.view)(model)
             let hit = match event {
-                keys.Event.KeyPress(k) -> dispatch(live, k)
-                keys.Event.Paste(t) -> dispatchPaste(live, t)
+                keys.Event.KeyPress(k) -> dispatch(&view, k)
+                keys.Event.Paste(t) -> dispatchPaste(&view, t)
             }
             if hit is Some(msg) {
                 let Outcome {
@@ -218,13 +206,12 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                     quit: nextQuit
                     alarms: nextAlarms
                     effects: nextEffects
-                } = advance(app, back, msg, b.nowMs())?
+                } = advance(app, model, msg, b.nowMs())?
                 quit = nextQuit
                 model = nextModel
                 alarms.appendAll(nextAlarms)
                 fx.appendAll(nextEffects)
-            } else {
-                model = back
+                view = (app.view)(&model)
             }
         }
 
@@ -290,12 +277,9 @@ fn restore(host: os.Host) {
 
 /// Hands the new size to every `OnResize` subscription.
 fn fireResize[Model, M](app: App[Model, M], model: Model, size: term.Size, now: i64) -> Outcome[Model, M]! {
-    let Sourced {
-        subs: raw
-        model: held
-    } = (app.subs)(model)
+    let raw = (app.subs)(&model)
     let subs = flatten(&raw)
-    let mut acc = held
+    let mut acc = model
     let mut stop = false
     let mut alarms = Array.empty[Alarm[M]]()
     let mut effects = Array.empty[Effect[M]]()
@@ -390,13 +374,10 @@ type Fired[Model, M] = {
 /// from the one that was missed, so a 10 ms ticker stays on 10 ms boundaries
 /// instead of drifting by however long each frame took.
 fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Timer]) -> Fired[Model, M]! {
-    let Sourced {
-        subs: raw
-        model: held
-    } = (app.subs)(model)
+    let raw = (app.subs)(&model)
     let subs = flatten(&raw)
     let mut timers = schedule(&subs, &was, now)
-    let mut acc = held
+    let mut acc = model
     let mut stop = false
     let mut alarms = Array.empty[Alarm[M]]()
     let mut effects = Array.empty[Effect[M]]()
@@ -604,9 +585,6 @@ pure fn flatMany[M](cs: Array[Cmd[M]]) -> Array[Cmd[M]] {
 /// each round whole leaves nothing to borrow. Recursion is not an option
 /// either -- `Emit` would recurse once per message with no bound.
 fn perform[Model, M](app: App[Model, M], model: Model, cmd: Cmd[M], now: i64) -> Outcome[Model, M]! {
-    // Why the copy: calling `app.update` through the borrow makes the checker read the model
-    // it returns as borrowing `app`, so the loop would not be able to hand it back.
-    let update = app.update
     let mut acc = model
     let mut work = flatCmd(cmd)
     let mut spent = 0
@@ -633,7 +611,7 @@ fn perform[Model, M](app: App[Model, M], model: Model, cmd: Cmd[M], now: i64) ->
                     let Step {
                         model: nextModel
                         cmd: nextCmd
-                    } = update(acc, m)
+                    } = (app.update)(acc, m)
                     later.appendAll(flatCmd(nextCmd))
                     acc = nextModel
                 }

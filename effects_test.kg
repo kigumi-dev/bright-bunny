@@ -60,18 +60,13 @@ pure fn fxStep(m: FxModel, msg: FxMsg) -> Step[FxModel, FxMsg] {
     }
 }
 
-pure fn fxView(m: FxModel) -> Viewed[FxModel, FxMsg] {
-    Viewed {
-        node: Node.Text("log=${m.log} pings=${m.pings}") |> onKeyName("q", FxMsg.Stop)
-        model: m
-    }
+pure fn fxView(m: &FxModel) -> Node[FxMsg] {
+    Node.Text("log=${m.log} pings=${m.pings}") |> onKeyName("q", FxMsg.Stop)
 }
 
-pure fn fxSubs(m: FxModel) -> Sourced[FxModel, FxMsg] {
-    Sourced {
-        subs: Sub.NoSub
-        model: m
-    }
+pure fn fxSubs(m: &FxModel) -> Sub[FxMsg] {
+    let _ = m
+    Sub.NoSub
 }
 
 fn fxApp(init: escaping pure fn() -> Step[FxModel, FxMsg]) -> App[FxModel, FxMsg] {

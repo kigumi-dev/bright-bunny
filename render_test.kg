@@ -142,7 +142,7 @@ test "keys still reach through styles and borders" {
     let n: Node[M] = bordered(styled(Node.Text("x"), sty.plain()), sty.square(), sty.plain())
         |> onKeyName("q", M.Noop)
     let k = keys.plain(keys.Code.Rune('q'))
-    test.expectEq(dispatch(n, k) is Some(_), true)?
+    test.expectEq(dispatch(&n, k) is Some(_), true)?
 }
 
 test "a box smaller than its child count still shows the first children" {

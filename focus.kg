@@ -42,8 +42,8 @@ pure fn stopsKid[M](kid: &alloc.Box[Node[M]]) -> Array[Bool] {
 
 pure fn stopsAll[M](kids: &Array[Node[M]]) -> Array[Bool] {
     let mut out = Array.empty[Bool]()
-    for i in 0..kids.len() {
-        out.appendAll(kids.with(i, (n: &Node[M]) => stops(n)) || Array.empty[Bool]())
+    for kid in kids {
+        out.appendAll(stops(kid))
     }
     out
 }

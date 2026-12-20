@@ -234,15 +234,15 @@ test "an unfocused field shows its placeholder and parks no caret" {
 test "an unfocused field hears nothing" {
     let i = input("")
     let n = inputView(&i, false, 8, &inputLook())
-    test.expectEq(tui.dispatch(n, rune('z')) is None, true)?
-    test.expectEq(tui.dispatchPaste(inputView(&i, false, 8, &inputLook()), "z") is None, true)?
+    test.expectEq(tui.dispatch(&n, rune('z')) is None, true)?
+    test.expectEq(tui.dispatchPaste(&inputView(&i, false, 8, &inputLook()), "z") is None, true)?
 }
 
 test "a focused field hears a key and a paste" {
     let i = input("")
     let n = inputView(&i, true, 8, &inputLook())
-    test.expectEq(tui.dispatch(n, rune('z')) is Some(InputMsg.Put("z")), true)?
-    test.expectEq(tui.dispatchPaste(inputView(&i, true, 8, &inputLook()), "hi") is Some(InputMsg.Put("hi")), true)?
+    test.expectEq(tui.dispatch(&n, rune('z')) is Some(InputMsg.Put("z")), true)?
+    test.expectEq(tui.dispatchPaste(&inputView(&i, true, 8, &inputLook()), "hi") is Some(InputMsg.Put("hi")), true)?
 }
 
 test "a field is one stop of the focus ring" {

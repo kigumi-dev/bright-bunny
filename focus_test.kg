@@ -117,18 +117,13 @@ pure fn fmlLayout(m: &Form) -> Node[FormMsg] {
         |> onKeyName("ctrl+c", FormMsg.Bail)
 }
 
-pure fn fmlView(m: Form) -> Viewed[Form, FormMsg] {
-    Viewed {
-        node: fmlLayout(&m)
-        model: m
-    }
+pure fn fmlView(m: &Form) -> Node[FormMsg] {
+    fmlLayout(m)
 }
 
-pure fn fmlSubs(m: Form) -> Sourced[Form, FormMsg] {
-    Sourced {
-        subs: Sub.NoSub
-        model: m
-    }
+pure fn fmlSubs(m: &Form) -> Sub[FormMsg] {
+    let _ = m
+    Sub.NoSub
 }
 
 fn fmlApp() -> App[Form, FormMsg] {
@@ -175,7 +170,7 @@ pure fn fmlClaimed() -> Node[FormMsg] {
         |> onKeyName("tab", FormMsg.Ahead)
 }
 
-pure fn fmlWhich(n: Node[FormMsg], k: key.Key) -> Int {
+pure fn fmlWhich(n: &Node[FormMsg], k: key.Key) -> Int {
     if dispatch(n, k) is Some(FormMsg.Edit(at, _)) {
         return at
     }
@@ -194,50 +189,50 @@ test "the ring is counted off the view" {
 }
 
 test "only the focused stop hears a key" {
-    test.expectEq(fmlWhich(fmlLayout(&fmlAt(0)), key.plain(key.Code.Rune('z'))), 0)?
-    test.expectEq(fmlWhich(fmlLayout(&fmlAt(1)), key.plain(key.Code.Rune('z'))), 1)?
+    test.expectEq(fmlWhich(&fmlLayout(&fmlAt(0)), key.plain(key.Code.Rune('z'))), 0)?
+    test.expectEq(fmlWhich(&fmlLayout(&fmlAt(1)), key.plain(key.Code.Rune('z'))), 1)?
 }
 
 test "an unfocused stop is pruned, not asked" {
     let n: Node[FormMsg] = column(Array.of[Node[FormMsg]](fmlGreedy(false), fmlGreedy(true)))
     // Both would claim the key. The first is never offered it.
-    test.expectEq(dispatch(n, key.plain(key.Code.Rune('z'))) is Some(_), true)?
+    test.expectEq(dispatch(&n, key.plain(key.Code.Rune('z'))) is Some(_), true)?
     let deaf: Node[FormMsg] = column(Array.of[Node[FormMsg]](fmlGreedy(false)))
-    test.expectEq(dispatch(deaf, key.plain(key.Code.Rune('z'))) is None, true)?
+    test.expectEq(dispatch(&deaf, key.plain(key.Code.Rune('z'))) is None, true)?
 }
 
 test "a key no widget understands reaches the app's own binding" {
-    test.expectEq(dispatch(fmlLayout(&fmlAt(0)), key.plain(key.Code.Tab)) is Some(FormMsg.Ahead), true)?
+    test.expectEq(dispatch(&fmlLayout(&fmlAt(0)), key.plain(key.Code.Tab)) is Some(FormMsg.Ahead), true)?
 }
 
 test "a reserved key beats a greedy focused widget" {
     // Everything else still reaches the widget.
-    test.expectEq(fmlWhich(fmlClaimed(), key.plain(key.Code.Rune('z'))), 9)?
-    test.expectEq(dispatch(fmlClaimed(), key.plain(key.Code.Tab)) is Some(FormMsg.Ahead), true)?
+    test.expectEq(fmlWhich(&fmlClaimed(), key.plain(key.Code.Rune('z'))), 9)?
+    test.expectEq(dispatch(&fmlClaimed(), key.plain(key.Code.Tab)) is Some(FormMsg.Ahead), true)?
 }
 
 test "without the reserve the greedy widget wins" {
     let open: Node[FormMsg] = fmlGreedy(true)
         |> onKeyName("tab", FormMsg.Ahead)
-    test.expectEq(fmlWhich(open, key.plain(key.Code.Tab)), 9)?
+    test.expectEq(fmlWhich(&open, key.plain(key.Code.Tab)), 9)?
 }
 
 test "a reserve does not block a paste" {
     let n: Node[FormMsg] = fmlGreedy(true)
         |> reserve(Array.of[String]("tab"))
-    test.expectEq(dispatchPaste(n, "hi") is Some(_), true)?
+    test.expectEq(dispatchPaste(&n, "hi") is Some(_), true)?
 }
 
 test "a paste reaches the focused stop only" {
     let n: Node[FormMsg] = column(Array.of[Node[FormMsg]](fmlGreedy(false), fmlGreedy(true)))
-    test.expectEq(dispatchPaste(n, "hi") is Some(_), true)?
+    test.expectEq(dispatchPaste(&n, "hi") is Some(_), true)?
     let deaf: Node[FormMsg] = column(Array.of[Node[FormMsg]](fmlGreedy(false)))
-    test.expectEq(dispatchPaste(deaf, "hi") is None, true)?
+    test.expectEq(dispatchPaste(&deaf, "hi") is None, true)?
 }
 
 test "an inert subtree hears neither key nor paste" {
-    test.expectEq(dispatchPaste(inert(fmlGreedy(true)), "hi") is None, true)?
-    test.expectEq(dispatch(inert(fmlGreedy(true)), key.plain(key.Code.Rune('z'))) is None, true)?
+    test.expectEq(dispatchPaste(&inert(fmlGreedy(true)), "hi") is None, true)?
+    test.expectEq(dispatch(&inert(fmlGreedy(true)), key.plain(key.Code.Rune('z'))) is None, true)?
 }
 
 test "tab walks the ring and wraps" {
@@ -323,36 +318,27 @@ pure fn fmlDeaf(k: key.Key) -> FormMsg? {
     None
 }
 
-pure fn bareView(m: Form) -> Viewed[Form, FormMsg] {
-    Viewed {
-        node: Node.Text("bare")
-            |> onKeyName("q", FormMsg.Bail)
-        model: m
-    }
+pure fn bareView(m: &Form) -> Node[FormMsg] {
+    let _ = m
+    Node.Text("bare")
+        |> onKeyName("q", FormMsg.Bail)
 }
 
 /// Asks for the cursor only while the field is empty, so the loop has to hide
 /// it again.
-pure fn blinkView(m: Form) -> Viewed[Form, FormMsg] {
-    let node: Node[FormMsg] = mapNode(fldView(&m.name, "n ", m.name.text.len() == 0), (x: FldMsg) => FormMsg.Edit(0, x))
+pure fn blinkView(m: &Form) -> Node[FormMsg] {
+    mapNode(fldView(&m.name, "n ", m.name.text.len() == 0), (x: FldMsg) => FormMsg.Edit(0, x))
         |> onKeyName("ctrl+c", FormMsg.Bail)
-    Viewed {
-        node: node
-        model: m
-    }
 }
 
-pure fn grabView(m: Form) -> Viewed[Form, FormMsg] {
-    let node: Node[FormMsg] = fmlGreedy(true)
+pure fn grabView(m: &Form) -> Node[FormMsg] {
+    let _ = m
+    fmlGreedy(true)
         |> reserve(Array.of[String]("ctrl+c"))
         |> onKeyName("ctrl+c", FormMsg.Bail)
-    Viewed {
-        node: node
-        model: m
-    }
 }
 
-fn fmlAppWith(view: escaping pure fn(Form) -> Viewed[Form, FormMsg]) -> App[Form, FormMsg] {
+fn fmlAppWith(view: escaping pure fn(&Form) -> Node[FormMsg]) -> App[Form, FormMsg] {
     App {
         init: fmlInit
         update: fmlUpdate
@@ -442,7 +428,7 @@ test "two identical widgets in one view are two different stops" {
     let twin: Node[FormMsg] = column(Array.of[Node[FormMsg]](fixed(mapNode(fldView(&a, "x ", false), (y: FldMsg) => FormMsg.Edit(0, y)), 1), fixed(mapNode(fldView(&b, "x ", true), (y: FldMsg) => FormMsg.Edit(1, y)), 1)))
     test.expectEq(focusCount(&twin), 2)?
     test.expectEq(focusAt(&twin) is Some(1), true)?
-    test.expectEq(fmlWhich(twin, key.plain(key.Code.Rune('z'))), 1)?
+    test.expectEq(fmlWhich(&twin, key.plain(key.Code.Rune('z'))), 1)?
 }
 
 test "a nested ring is one stop of its parent's" {
@@ -452,9 +438,9 @@ test "a nested ring is one stop of its parent's" {
 
 test "a key reaches the right field through two maps" {
     let z = key.plain(key.Code.Rune('z'))
-    test.expectEq(dispatch(bothView(&bothAt(0, 1)), z) is Some(BothMsg.ToPair(PairMsg.Second(_))), true)?
-    test.expectEq(dispatch(bothView(&bothAt(0, 0)), z) is Some(BothMsg.ToPair(PairMsg.First(_))), true)?
-    test.expectEq(dispatch(bothView(&bothAt(1, 0)), z) is Some(BothMsg.ToSolo(_)), true)?
+    test.expectEq(dispatch(&bothView(&bothAt(0, 1)), z) is Some(BothMsg.ToPair(PairMsg.Second(_))), true)?
+    test.expectEq(dispatch(&bothView(&bothAt(0, 0)), z) is Some(BothMsg.ToPair(PairMsg.First(_))), true)?
+    test.expectEq(dispatch(&bothView(&bothAt(1, 0)), z) is Some(BothMsg.ToSolo(_)), true)?
 }
 
 test "a blurred section goes dark all the way down" {
@@ -476,7 +462,7 @@ test "an inert background leaves the ring and the modal keeps it" {
     test.expectEq(focusCount(&modal), 1)?
     // Tab cannot leave the modal: there is one stop and it wraps onto itself.
     test.expectEq(focusStep(&modal, 1), 0)?
-    test.expectEq(fmlWhich(modal, key.plain(key.Code.Rune('z'))), 1)?
+    test.expectEq(fmlWhich(&modal, key.plain(key.Code.Rune('z'))), 1)?
 }
 
 // ----------------------------------------------------------------- the loop
@@ -566,7 +552,7 @@ pure fn lstOf(on: Int, items: Array[String]) -> Lst {
 test "a ring the view computes from data needs no count in the app" {
     let three = lstOf(2, Array.of[String]("a", "b", "c"))
     test.expectEq(focusCount(&lstView(&three)), 3)?
-    test.expectEq(fmlWhich(lstView(&three), key.plain(key.Code.Rune('z'))), 2)?
+    test.expectEq(fmlWhich(&lstView(&three), key.plain(key.Code.Rune('z'))), 2)?
     // Tab wraps at three without the app ever saying "three".
     test.expectEq(focusStep(&lstView(&three), 1), 0)?
 }
@@ -574,7 +560,7 @@ test "a ring the view computes from data needs no count in the app" {
 test "a list that shrank under focus recovers" {
     let two = lstOf(2, Array.of[String]("a", "b"))
     // Nothing is on, so nothing hears the key.
-    test.expectEq(dispatch(lstView(&two), key.plain(key.Code.Rune('z'))) is None, true)?
+    test.expectEq(dispatch(&lstView(&two), key.plain(key.Code.Rune('z'))) is None, true)?
     // Either pull it back where the model shrank, or let the next tab do it.
     test.expectEq(focusClamp(&lstView(&two), 2), 1)?
     test.expectEq(focusStep(&lstView(&two), 1), 0)?
@@ -609,6 +595,6 @@ test "a target the view does not offer declines focus by construction" {
     test.expectEq(focusCount(&skipView(0)), 2)?
     test.expectEq(focusStep(&skipView(0), 1), 1)?
     // The second stop is the third row: an ordinal counts stops, not rows.
-    test.expectEq(fmlWhich(skipView(1), key.plain(key.Code.Rune('z'))), 2)?
+    test.expectEq(fmlWhich(&skipView(1), key.plain(key.Code.Rune('z'))), 2)?
     test.expectEq(render(&skipView(0), 5, 3, sty.Profile.NoColor).get(1) || "", "off  ")?
 }

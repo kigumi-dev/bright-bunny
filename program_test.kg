@@ -42,12 +42,9 @@ pure fn step(m: Model, msg: Msg) -> Step[Model, Msg] {
             ..m
             slow: m.slow + 1
         })
-        // Two overrides in one spread hits E819, so they are chained.
         Resized(c, r) -> still(Model {
-            ..Model {
-                ..m
-                cols: c
-            }
+            ..m
+            cols: c
             rows: r
         })
         Dropped(t) -> still(Model {
@@ -67,11 +64,8 @@ pure fn lookLayout(m: &Model) -> Node[Msg] {
         |> onKeyName("q", Msg.Leave)
 }
 
-pure fn look(m: Model) -> Viewed[Model, Msg] {
-    Viewed {
-        node: lookLayout(&m)
-        model: m
-    }
+pure fn look(m: &Model) -> Node[Msg] {
+    lookLayout(m)
 }
 
 pure fn pasteLayout(m: &Model) -> Node[Msg] {
@@ -80,41 +74,32 @@ pure fn pasteLayout(m: &Model) -> Node[Msg] {
         |> onKeyName("q", Msg.Leave)
 }
 
-pure fn pasteView(m: Model) -> Viewed[Model, Msg] {
-    Viewed {
-        node: pasteLayout(&m)
-        model: m
-    }
+pure fn pasteView(m: &Model) -> Node[Msg] {
+    pasteLayout(m)
 }
 
-pure fn noSubs(m: Model) -> Sourced[Model, Msg] {
-    Sourced {
-        subs: Sub.NoSub
-        model: m
-    }
+pure fn noSubs(m: &Model) -> Sub[Msg] {
+    let _ = m
+    Sub.NoSub
 }
 
 /// Two tickers at different rates, which is what the single shared clock used
 /// to starve.
 pure fn timerSubs(m: &Model) -> Sub[Msg] {
+    let _ = m
     Sub.Subs(Array.of[Sub[Msg]](Sub.Every(10, () => Msg.Tick), Sub.Every(100, () => Msg.SlowTick)))
 }
 
-pure fn twoTimers(m: Model) -> Sourced[Model, Msg] {
-    Sourced {
-        subs: timerSubs(&m)
-        model: m
-    }
+pure fn twoTimers(m: &Model) -> Sub[Msg] {
+    timerSubs(m)
 }
 
-pure fn resizeSub(m: Model) -> Sourced[Model, Msg] {
-    Sourced {
-        subs: Sub.OnResize((c: Int, r: Int) => Msg.Resized(c, r))
-        model: m
-    }
+pure fn resizeSub(m: &Model) -> Sub[Msg] {
+    let _ = m
+    Sub.OnResize((c: Int, r: Int) => Msg.Resized(c, r))
 }
 
-fn app(view: escaping pure fn(Model) -> Viewed[Model, Msg], subs: escaping pure fn(Model) -> Sourced[Model, Msg]) -> App[Model, Msg] {
+fn app(view: escaping pure fn(&Model) -> Node[Msg], subs: escaping pure fn(&Model) -> Sub[Msg]) -> App[Model, Msg] {
     App {
         init: start
         update: step
@@ -293,23 +278,17 @@ pure fn batchStart() -> Step[Chain, ChainMsg] {
     }
 }
 
-pure fn chainView(m: Chain) -> Viewed[Chain, ChainMsg] {
-    let node: Node[ChainMsg] = Node.Text("hops=${m.hops} order=${m.order}")
+pure fn chainView(m: &Chain) -> Node[ChainMsg] {
+    Node.Text("hops=${m.hops} order=${m.order}")
         |> onKeyName("h", ChainMsg.Hop(400))
         |> onKeyName("b", ChainMsg.Mark("-"))
         |> onKeyName("s", ChainMsg.Spin)
         |> onKeyName("q", ChainMsg.Done)
-    Viewed {
-        node: node
-        model: m
-    }
 }
 
-pure fn chainSubs(m: Chain) -> Sourced[Chain, ChainMsg] {
-    Sourced {
-        subs: Sub.NoSub
-        model: m
-    }
+pure fn chainSubs(m: &Chain) -> Sub[ChainMsg] {
+    let _ = m
+    Sub.NoSub
 }
 
 fn chainApp() -> App[Chain, ChainMsg] {
@@ -354,11 +333,8 @@ pure fn twoTimersSwappedSubs(m: &Model) -> Sub[Msg] {
     Sub.Subs(Array.of[Sub[Msg]](Sub.Every(100, () => Msg.SlowTick), Sub.Every(10, () => Msg.Tick)))
 }
 
-pure fn twoTimersSwapped(m: Model) -> Sourced[Model, Msg] {
-    Sourced {
-        subs: twoTimersSwappedSubs(&m)
-        model: m
-    }
+pure fn twoTimersSwapped(m: &Model) -> Sub[Msg] {
+    twoTimersSwappedSubs(m)
 }
 
 /// Swaps the order of two tickers once the fast one has ticked a few times.
@@ -369,11 +345,8 @@ pure fn flipSubs(m: &Model) -> Sub[Msg] {
     twoTimersSwappedSubs(m)
 }
 
-pure fn flipping(m: Model) -> Sourced[Model, Msg] {
-    Sourced {
-        subs: flipSubs(&m)
-        model: m
-    }
+pure fn flipping(m: &Model) -> Sub[Msg] {
+    flipSubs(m)
 }
 
 test "the order of the subscription list does not change when timers fire" {
@@ -498,14 +471,10 @@ test "an interrupted loop hands back the model too" {
     test.expectEq(last.keys, 1)?
 }
 
-pure fn escView(m: Model) -> Viewed[Model, Msg] {
-    let node: Node[Msg] = Node.Text("k=${m.keys} t=${m.ticks} s=${m.slow} c=${m.cols}x${m.rows}")
+pure fn escView(m: &Model) -> Node[Msg] {
+    Node.Text("k=${m.keys} t=${m.ticks} s=${m.slow} c=${m.cols}x${m.rows}")
         |> onKeyName("esc", Msg.Pressed)
         |> onKeyName("q", Msg.Leave)
-    Viewed {
-        node: node
-        model: m
-    }
 }
 
 test "a lone escape arrives once the input goes quiet" {

@@ -143,94 +143,117 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
 }
 
 /// The message the first handler that claims k produces, walking the tree
-/// depth first. None when nothing claims it. The node is consumed: a view is
-/// rebuilt from the model for every event, and dropping it afterwards is what
-/// lets the model move again.
-pub pure fn dispatch[M](n: Node[M], k: key.Key) -> M? {
+/// depth first. None when nothing claims it. The node is borrowed, so the
+/// runtime can paint it and dispatch against the same tree.
+pub pure fn dispatch[M](n: &Node[M], k: key.Key) -> M? {
+    let handlers = keyHandlers(n, k.name())
+    for h in handlers {
+        if h(k) is Some(m) {
+            return Some(m)
+        }
+    }
+    None
+}
+
+/// Every handler the key may reach, in the order the walk would try them.
+///
+/// Why collect rather than call while walking: handing a child callback the
+/// key and also returning a handler's result from the same match joins the two
+/// borrows, and the checker ties the joined result to the tree. Plain handler
+/// values copied into an array carry no such borrow.
+pure fn keyHandlers[M](n: &Node[M], name: String) -> Array[pure fn(key.Key) -> M?] {
     match n {
-        Text(_) -> None
-        Column(kids) -> dispatchAll(kids, k)
-        Row(kids) -> dispatchAll(kids, k)
-        Fixed(_, kid) -> dispatchKid(kid, k)
-        Flex(_, kid) -> dispatchKid(kid, k)
-        Styled(_, kid) -> dispatchKid(kid, k)
-        Bordered(_, _, kid) -> dispatchKid(kid, k)
-        OnPaste(_, kid) -> dispatchKid(kid, k)
-        Cursor(_, _, kid) -> dispatchKid(kid, k)
+        Text(_) -> Array.empty[pure fn(key.Key) -> M?]()
+        Column(kids) -> handlersIn(kids, name)
+        Row(kids) -> handlersIn(kids, name)
+        Fixed(_, kid) -> kidHandlers(kid, name)
+        Flex(_, kid) -> kidHandlers(kid, name)
+        Styled(_, kid) -> kidHandlers(kid, name)
+        Bordered(_, _, kid) -> kidHandlers(kid, name)
+        OnPaste(_, kid) -> kidHandlers(kid, name)
+        Cursor(_, _, kid) -> kidHandlers(kid, name)
         Focus(on, kid) -> if on {
-            dispatchKid(kid, k)
+            kidHandlers(kid, name)
         } else {
-            None
+            Array.empty[pure fn(key.Key) -> M?]()
         }
         // Pruned rather than searched: no handler under here is even asked, so
         // an unfocused widget cannot claim a key its own handler would have.
-        Inert(_) -> None
-        Reserve(names, kid) -> if names.contains(k.name()) {
-            None
+        Inert(_) -> Array.empty[pure fn(key.Key) -> M?]()
+        Reserve(names, kid) -> if names.contains(name) {
+            Array.empty[pure fn(key.Key) -> M?]()
         } else {
-            dispatchKid(kid, k)
+            kidHandlers(kid, name)
         }
         OnKey(h, kid) -> {
-            if dispatchKid(kid, k) is Some(m) {
-                return Some(m)
-            }
-            h(k)
+            let mut out = Array.empty[pure fn(key.Key) -> M?]()
+            out.appendAll(kidHandlers(kid, name))
+            out.appendAll(Array.of[pure fn(key.Key) -> M?](h))
+            out
         }
     }
 }
 
-pure fn dispatchKid[M](kid: alloc.Box[Node[M]], k: key.Key) -> M? {
-    dispatch(kid.into(), k)
+pure fn kidHandlers[M](kid: &alloc.Box[Node[M]], name: String) -> Array[pure fn(key.Key) -> M?] {
+    kid.with((inner: &Node[M]) => keyHandlers(inner, name))
 }
 
-pure fn dispatchAll[M](kids: Array[Node[M]], k: key.Key) -> M? {
+pure fn handlersIn[M](kids: &Array[Node[M]], name: String) -> Array[pure fn(key.Key) -> M?] {
+    let mut out = Array.empty[pure fn(key.Key) -> M?]()
     for kid in kids {
-        if dispatch(kid, k) is Some(m) {
-            return Some(m)
-        }
+        out.appendAll(keyHandlers(kid, name))
     }
-    None
+    out
 }
 
 /// The message the first handler that claims the pasted text produces.
-pub pure fn dispatchPaste[M](n: Node[M], pasted: String) -> M? {
-    match n {
-        Text(_) -> None
-        Column(kids) -> pasteAll(kids, pasted)
-        Row(kids) -> pasteAll(kids, pasted)
-        Fixed(_, kid) -> pasteKid(kid, pasted)
-        Flex(_, kid) -> pasteKid(kid, pasted)
-        Styled(_, kid) -> pasteKid(kid, pasted)
-        Bordered(_, _, kid) -> pasteKid(kid, pasted)
-        OnKey(_, kid) -> pasteKid(kid, pasted)
-        Cursor(_, _, kid) -> pasteKid(kid, pasted)
-        Focus(on, kid) -> if on {
-            pasteKid(kid, pasted)
-        } else {
-            None
-        }
-        Inert(_) -> None
-        // Reserved names are key names and a paste is not a key, so the one
-        // gate that does cover both is `Inert`.
-        Reserve(_, kid) -> pasteKid(kid, pasted)
-        OnPaste(h, kid) -> {
-            if pasteKid(kid, pasted) is Some(m) {
-                return Some(m)
-            }
-            h(pasted)
-        }
-    }
-}
-
-pure fn pasteKid[M](kid: alloc.Box[Node[M]], pasted: String) -> M? {
-    dispatchPaste(kid.into(), pasted)
-}
-
-pure fn pasteAll[M](kids: Array[Node[M]], pasted: String) -> M? {
-    for kid in kids {
-        if dispatchPaste(kid, pasted) is Some(m) {
+pub pure fn dispatchPaste[M](n: &Node[M], pasted: String) -> M? {
+    let handlers = pasteHandlers(n)
+    for h in handlers {
+        if h(pasted) is Some(m) {
             return Some(m)
         }
     }
     None
+}
+
+pure fn pasteHandlers[M](n: &Node[M]) -> Array[pure fn(String) -> M?] {
+    match n {
+        Text(_) -> Array.empty[pure fn(String) -> M?]()
+        Column(kids) -> pasteHandlersIn(kids)
+        Row(kids) -> pasteHandlersIn(kids)
+        Fixed(_, kid) -> kidPasteHandlers(kid)
+        Flex(_, kid) -> kidPasteHandlers(kid)
+        Styled(_, kid) -> kidPasteHandlers(kid)
+        Bordered(_, _, kid) -> kidPasteHandlers(kid)
+        OnKey(_, kid) -> kidPasteHandlers(kid)
+        Cursor(_, _, kid) -> kidPasteHandlers(kid)
+        Focus(on, kid) -> if on {
+            kidPasteHandlers(kid)
+        } else {
+            Array.empty[pure fn(String) -> M?]()
+        }
+        Inert(_) -> Array.empty[pure fn(String) -> M?]()
+        // Reserved names are key names and a paste is not a key, so the one
+        // gate that does cover both is `Inert`.
+        Reserve(_, kid) -> kidPasteHandlers(kid)
+        OnPaste(h, kid) -> {
+            let mut out = Array.empty[pure fn(String) -> M?]()
+            out.appendAll(kidPasteHandlers(kid))
+            out.appendAll(Array.of[pure fn(String) -> M?](h))
+            out
+        }
+    }
+}
+
+pure fn kidPasteHandlers[M](kid: &alloc.Box[Node[M]]) -> Array[pure fn(String) -> M?] {
+    kid.with((inner: &Node[M]) => pasteHandlers(inner))
+}
+
+pure fn pasteHandlersIn[M](kids: &Array[Node[M]]) -> Array[pure fn(String) -> M?] {
+    let mut out = Array.empty[pure fn(String) -> M?]()
+    for kid in kids {
+        out.appendAll(pasteHandlers(kid))
+    }
+    out
 }

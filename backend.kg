@@ -1,6 +1,6 @@
 import fs from std/fs
-import {Path} from std/path
 import os from std/os
+import {Path} from std/path
 import time from std/time
 import escape from github.com/kigumi-dev/exp/ansi
 import term from github.com/kigumi-dev/exp/term
