@@ -1,0 +1,105 @@
+import test from std/test
+import tui from github.com/kigumi-dev/bright-bunny
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+pure fn sample() -> List {
+    list(Array.of[String]("a", "b", "c"), 0)
+}
+
+pure fn plainLook() -> ListLook {
+    ListLook {
+        marker: "> "
+        selected: sty.plain()
+        blurred: sty.plain()
+        empty: ""
+    }
+}
+
+test "a new list clamps the selection" {
+    test.expectEq(list(Array.of[String]("a", "b", "c"), 9).at, 2)?
+    test.expectEq(list(Array.of[String]("a", "b", "c"), -4).at, 0)?
+    test.expectEq(list(Array.empty[String](), 5).at, 0)?
+}
+
+test "moving the selection stops at both ends" {
+    let l = sample()
+        |> listStep(ListMsg.Move(-1))
+    test.expectEq(l.at, 0)?
+    let low = l
+        |> listStep(ListMsg.Move(1))
+        |> listStep(ListMsg.Move(1))
+        |> listStep(ListMsg.Move(1))
+    test.expectEq(low.at, 2)?
+}
+
+test "the edge messages jump to the first and last row" {
+    let back = sample()
+        |> listStep(ListMsg.Move(2))
+        |> listStep(ListMsg.ToEdge(false))
+    test.expectEq(back.at, 0)?
+    let end = back
+        |> listStep(ListMsg.ToEdge(true))
+    test.expectEq(end.at, 2)?
+}
+
+test "an empty list stays at zero through every message" {
+    let empty = list(Array.empty[String](), 3)
+        |> listStep(ListMsg.Move(1))
+        |> listStep(ListMsg.ToEdge(true))
+    test.expectEq(empty.at, 0)?
+}
+
+test "the list claims arrows and home/end only" {
+    test.expectEq(listKey(key.plain(key.Code.Up)) is Some(ListMsg.Move(-1)), true)?
+    test.expectEq(listKey(key.plain(key.Code.Down)) is Some(ListMsg.Move(1)), true)?
+    test.expectEq(listKey(key.plain(key.Code.Home)) is Some(ListMsg.ToEdge(false)), true)?
+    test.expectEq(listKey(key.plain(key.Code.End)) is Some(ListMsg.ToEdge(true)), true)?
+    test.expectEq(listKey(key.plain(key.Code.Tab)) is None, true)?
+    test.expectEq(listKey(key.plain(key.Code.Enter)) is None, true)?
+    test.expectEq(listKey(key.plain(key.Code.Rune('j'))) is None, true)?
+    test.expectEq(listKey(key.withCtrl(key.Code.Down)) is None, true)?
+    test.expectEq(listKey(key.withCtrl(key.Code.Rune('u'))) is None, true)?
+}
+
+test "the window keeps the selected row visible" {
+    let l = list(Array.of[String]("a", "b", "c"), 2)
+    let n = listView(&l, true, 2, &plainLook())
+    let out = tui.render(&n, 3, 2, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "  b")?
+    test.expectEq(out.get(1) || "", "> c")?
+}
+
+test "scrolling back shows the head of the list again" {
+    let l = list(Array.of[String]("a", "b", "c"), 2)
+        |> listStep(ListMsg.Move(-2))
+    let n = listView(&l, true, 2, &plainLook())
+    let out = tui.render(&n, 3, 2, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "> a")?
+    test.expectEq(out.get(1) || "", "  b")?
+}
+
+test "an empty list shows the placeholder and still pads its rows" {
+    let look = ListLook {
+        marker: "> "
+        selected: sty.plain()
+        blurred: sty.plain()
+        empty: "none"
+    }
+    let l = list(Array.empty[String](), 0)
+    let n = listView(&l, true, 2, &look)
+    let out = tui.render(&n, 8, 2, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "none    ")?
+    test.expectEq(out.get(1) || "", "        ")?
+}
+
+test "a list is one focus stop and hears keys only while focused" {
+    let l = sample()
+    let focused = listView(&l, true, 2, &listLook())
+    test.expectEq(tui.focusCount(&focused), 1)?
+    test.expectEq(tui.focusAt(&focused) is Some(0), true)?
+    test.expectEq(tui.dispatch(&focused, key.plain(key.Code.Down)) is Some(ListMsg.Move(1)), true)?
+    let blurred = listView(&l, false, 2, &listLook())
+    test.expectEq(tui.focusAt(&blurred) is None, true)?
+    test.expectEq(tui.dispatch(&blurred, key.plain(key.Code.Down)) is None, true)?
+}

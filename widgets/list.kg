@@ -1,0 +1,147 @@
+import tui from github.com/kigumi-dev/bright-bunny
+import fit from github.com/kigumi-dev/exp/ansi
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+/// A single-column list and the row that holds the selection.
+pub type List = {
+    pub items Array[String]
+    pub at Int
+}
+
+pub type ListMsg =
+    | Move(by: Int)
+    | ToEdge(right: Bool)
+
+/// A list over `items` with `at` clamped into range (0 when empty).
+pub pure fn list(items: Array[String], at: Int) -> List {
+    let n = items.len().toInt() || 0
+    List {
+        items: items
+        at: clampAt(at, n)
+    }
+}
+
+pure fn clampAt(at: Int, n: Int) -> Int {
+    if n <= 0 || at < 0 {
+        return 0
+    }
+    if at >= n {
+        return n - 1
+    }
+    at
+}
+
+/// Applies one edit to the selection. The list keeps its items.
+pub pure fn listStep(l: List, msg: ListMsg) -> List {
+    let List {
+        items
+        at
+    } = l
+    let n = items.len().toInt() || 0
+    let cur = clampAt(at, n)
+    let last = if n == 0 {
+        0
+    } else {
+        n - 1
+    }
+    match msg {
+        Move(by) -> List {
+            items: items
+            at: clampAt(cur + by, n)
+        }
+        ToEdge(right) -> List {
+            items: items
+            at: if right {
+                last
+            } else {
+                0
+            }
+        }
+    }
+}
+
+/// Claims the selection keys and nothing else, so tab and enter travel on to
+/// the app.
+pub pure fn listKey(k: key.Key) -> ListMsg? {
+    if k.ctrl || k.alt {
+        return None
+    }
+    match k.code {
+        key.Code.Up -> Some(ListMsg.Move(-1))
+        key.Code.Down -> Some(ListMsg.Move(1))
+        key.Code.Home -> Some(ListMsg.ToEdge(false))
+        key.Code.End -> Some(ListMsg.ToEdge(true))
+        _ -> None
+    }
+}
+
+/// How the list draws, and what it shows while empty.
+pub type ListLook = {
+    pub marker String
+    pub selected sty.Style
+    pub blurred sty.Style
+    pub empty String
+}
+
+pub pure fn listLook() -> ListLook {
+    ListLook {
+        marker: "> "
+        selected: sty.plain().withBold(true)
+        blurred: sty.plain().withDim(true)
+        empty: ""
+    }
+}
+
+/// The first row of the window that keeps `at` visible among `rows` rows.
+pure fn windowTop(at: Int, n: Int, rows: Int) -> Int {
+    if rows <= 0 || n <= rows || at < rows {
+        return 0
+    }
+    let top = at - rows + 1
+    let last = n - rows
+    if top > last {
+        last
+    } else {
+        top
+    }
+}
+
+/// The list as a view, `rows` rows tall. The window scrolls to keep the
+/// selected row visible, and the selection only takes focus while `on`.
+pub pure fn listView(l: &List, on: Bool, rows: Int, look: &ListLook) -> tui.Node[ListMsg] {
+    if rows <= 0 {
+        return tui.column(Array.empty[tui.Node[ListMsg]]())
+    }
+    let n = l.items.len().toInt() || 0
+    let at = clampAt(l.at, n)
+    let top = windowTop(at, n, rows)
+    let pad = " ".repeat(fit.textWidth(&look.marker).toUsize() || 0)
+    let mut kids = Array.empty[tui.Node[ListMsg]]()
+    for i in 0..rows {
+        let idx = top + i
+        let row: tui.Node[ListMsg] = if n == 0 {
+            if i == 0 {
+                tui.styled(tui.Node.Text(look.empty.concat("")), look.blurred)
+            } else {
+                tui.Node.Text("")
+            }
+        } else if idx < n {
+            let item = l.items.get(idx.toUsize() || 0) || ""
+            if idx == at {
+                let style = if on {
+                    look.selected
+                } else {
+                    look.blurred
+                }
+                tui.styled(tui.Node.Text(look.marker.concat(item)), style)
+            } else {
+                tui.Node.Text(pad.concat(item))
+            }
+        } else {
+            tui.Node.Text("")
+        }
+        kids.push(tui.fixed(row, 1))
+    }
+    tui.focus(tui.onKey(tui.column(kids), listKey), on)
+}
