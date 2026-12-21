@@ -14,6 +14,11 @@
 /// `Print` writes outside the alt screen, so the line is still there after the
 /// app quits; the frame is repainted afterwards. `Title` sets the window
 /// title.
+///
+/// `Request` hands a named effect to the host handler installed by
+/// `runWithRequest`/`runRequest`. `update` stays pure; the handler runs while
+/// the current view remains on screen and may draw progress with
+/// `paintProgressHost`.
 pub type Cmd[M] =
     | NoCmd
     | Emit(msg: M)
@@ -21,9 +26,15 @@ pub type Cmd[M] =
     | After(ms: i64, tag: pure fn() -> M)
     | Read(path: String, tag: pure fn(String?) -> M)
     | Spawn(program: String, args: Array[String], tag: pure fn(Int?) -> M)
+    | Request(kind: String, payload: String, tag: pure fn(RequestResult) -> M)
     | Print(text: String)
     | Title(text: String)
     | Quit
+
+/// Result of a host-backed `Cmd.Request`.
+pub type RequestResult =
+    | RequestOk(message: String)
+    | RequestErr(message: String)
 
 /// Something the app wants to hear about for as long as the model says so.
 /// The runtime diffs subscriptions against the previous frame, so nothing has
@@ -75,6 +86,7 @@ pub pure fn mapCmd[A, B](c: Cmd[A], f: escaping pure fn(A) -> B) -> Cmd[B] {
         After(ms, tag) -> Cmd.After(ms, () => f(tag()))
         Read(path, tag) -> Cmd.Read(path, (text: String?) => f(tag(text)))
         Spawn(program, args, tag) -> Cmd.Spawn(program, args, (status: Int?) => f(tag(status)))
+        Request(kind, payload, tag) -> Cmd.Request(kind, payload, (res: RequestResult) => f(tag(res)))
         Print(text) -> Cmd.Print(text)
         Title(text) -> Cmd.Title(text)
         Quit -> Cmd.Quit

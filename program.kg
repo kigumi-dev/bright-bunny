@@ -23,6 +23,10 @@ const emitBudget: Int = 10000
 /// not unwind in this language, so neither `defer` nor `drop` runs, and
 /// SIGTERM and SIGHUP are not watched.
 pub fn run[Model, M](host: os.Host, app: App[Model, M]) -> Model! {
+    runOnHost(host, app, rejectRequest)
+}
+
+fn runOnHost[Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](host: os.Host, app: App[Model, M], requestHandler: H) -> Model! {
     let tty = term.open()?
     let signals = host.signals()
     let interrupt = signals.watch(os.Signal.Interrupt)?
@@ -36,9 +40,14 @@ pub fn run[Model, M](host: os.Host, app: App[Model, M]) -> Model! {
     // terminal would echo every keystroke over the UI. Locals drop after the
     // `defer`, which is the order we want -- leave the alt screen, then leave
     // raw mode.
-    let outcome = runWith(live(host), sty.detect(host), app)
+    let outcome = runLoop(live(host), sty.detect(host), app, requestHandler)
     _ = tty.size()
     outcome
+}
+
+/// Like `run`, with a host handler for `Cmd.Request` effects.
+pub fn runRequest[Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](host: os.Host, app: App[Model, M], handler: H) -> Model! {
+    runOnHost(host, app, handler)
 }
 
 /// Runs the app against any backend, answering the model it ended with. This
@@ -46,6 +55,47 @@ pub fn run[Model, M](host: os.Host, app: App[Model, M]) -> Model! {
 /// without a terminal. The backend is taken by value: a value built from a
 /// local borrow cannot be handed back out of `run`, so the caller owns it.
 pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M]) -> Model! {
+    runLoop(b, profile, app, rejectRequest)
+}
+
+/// Like `runWith`, with a host handler for `Cmd.Request` effects.
+pub fn runWithRequest[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](b: B, profile: sty.Profile, app: App[Model, M], handler: H) -> Model! {
+    runLoop(b, profile, app, handler)
+}
+
+fn rejectRequest(kind: String, payload: String) -> RequestResult {
+    _ = kind
+    _ = payload
+    RequestErr("no request handler is installed")
+}
+
+fn paintProgress[B: Backend](b: B, profile: sty.Profile, label: String, done: u64, total: u64) {
+    let sz = match b.size() {
+        Ok(s) -> s
+        Err(_) -> term.Size {
+            cols: 80
+            rows: 24
+        }
+    }
+    let row = if sz.rows > 0 {
+        sz.rows - 1
+    } else {
+        0
+    }
+    let line = progressBar(label, done, total, sz.cols, profile)
+    let seq = escape.moveTo(row, 0).concat(escape.clearLine()).concat(line)
+    match b.write(seq) {
+        Ok(_) -> {}
+        Err(_) -> {}
+    }
+}
+
+/// Paints a request's progress on the bottom row of a live terminal.
+pub fn paintProgressHost(host: os.Host, label: String, done: u64, total: u64) {
+    paintProgress(live(host), sty.detect(host), label, done, total)
+}
+
+fn runLoop[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](b: B, profile: sty.Profile, app: App[Model, M], requestHandler: H) -> Model! {
     let Step {
         model: initModel
         cmd: initCmd
@@ -94,12 +144,15 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
         alarms.appendAll(sizedAlarms)
         fx.appendAll(sizedEffects)
     }
+    let mut view = (app.view)(&model)
+    let mut dirty = true
 
     for !quit {
         // What the cascade asked for, in the order it asked. Running an effect
         // can ask for another, so this drains rather than iterates; each round
         // is consumed whole for the reason `perform` gives.
         for fx.len() > 0 && !quit {
+            dirty = true
             let round = fx
             fx = Array.empty[Effect[M]]()
             for e in round {
@@ -150,6 +203,33 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                     Name(text) -> {
                         b.write(escape.setTitle(text))?
                     }
+                    Request(kind, payload, tag) -> {
+                        let preView = (app.view)(&model)
+                        let Frame {
+                            lines: preLines
+                            wrote: preWrote
+                        } = paint(&b, &preView, &size, frame, profile)?
+                        frame = preLines
+                        caret = place(&b, cursorOf(&preView, size.cols, size.rows), caret, preWrote)?
+                        let result = requestHandler(kind, payload)
+                        frame = Array.empty[String]()
+                        caret = Caret {
+                            shown: false
+                            col: 0
+                            row: 0
+                        }
+                        let Outcome {
+                            model: askedModel
+                            quit: askedQuit
+                            alarms: askedAlarms
+                            effects: askedEffects
+                        } = advance(app, model, tag(result), b.nowMs())?
+                        quit = askedQuit
+                        model = askedModel
+                        alarms.appendAll(askedAlarms)
+                        fx.appendAll(askedEffects)
+                        dirty = true
+                    }
                 }
             }
         }
@@ -169,14 +249,18 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                 row: 0
             }
             b.write(escape.clearScreen())?
+            dirty = true
         }
-        let mut view = (app.view)(&model)
-        let Frame {
-            lines: nextFrame
-            wrote: wrote
-        } = paint(&b, &view, &size, frame, profile)?
-        frame = nextFrame
-        caret = place(&b, cursorOf(&view, size.cols, size.rows), caret, wrote)?
+        if dirty {
+            view = (app.view)(&model)
+            let Frame {
+                lines: nextFrame
+                wrote: wrote
+            } = paint(&b, &view, &size, frame, profile)?
+            frame = nextFrame
+            caret = place(&b, cursorOf(&view, size.cols, size.rows), caret, wrote)?
+            dirty = false
+        }
 
         let chunk = b.read(waitMs(&timers, &alarms, b.nowMs()))?
         // An empty read means the wait ran out. `decode` holds a trailing
@@ -212,6 +296,7 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                 alarms.appendAll(nextAlarms)
                 fx.appendAll(nextEffects)
                 view = (app.view)(&model)
+                dirty = true
             }
         }
 
@@ -227,6 +312,7 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
             // The old frame no longer describes the screen.
             frame = Array.empty[String]()
             b.write(escape.clearScreen())?
+            dirty = true
             let Outcome {
                 model: grownModel
                 quit: grownQuit
@@ -243,6 +329,7 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
             let Fired {
                 model: tickedModel
                 quit: tickedQuit
+                fired: tickedFired
                 timers: nextTimers
                 alarms: tickedAlarms
                 effects: tickedEffects
@@ -252,19 +339,26 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
             model = tickedModel
             alarms.appendAll(tickedAlarms)
             fx.appendAll(tickedEffects)
+            if tickedFired {
+                dirty = true
+            }
         }
 
         if !quit {
-            let Outcome {
+            let Rang {
                 model: rungModel
                 quit: rungQuit
                 alarms: keptAlarms
                 effects: rungEffects
+                fired: rungFired
             } = fireAlarms(app, model, b.nowMs(), alarms)?
             quit = rungQuit
             model = rungModel
             alarms = keptAlarms
             fx.appendAll(rungEffects)
+            if rungFired {
+                dirty = true
+            }
         }
     }
     Ok(model)
@@ -311,10 +405,11 @@ fn fireResize[Model, M](app: App[Model, M], model: Model, size: term.Size, now: 
 /// Fires the one-shot `After` commands whose deadline has passed, dropping
 /// each as it fires. The ones still waiting come back out, along with any the
 /// app asked for while being told.
-fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Alarm[M]]) -> Outcome[Model, M]! {
+fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Alarm[M]]) -> Rang[Model, M]! {
     let mut keep = Array.empty[Alarm[M]]()
     let mut acc = model
     let mut stop = false
+    let mut fired = false
     let mut effects = Array.empty[Effect[M]]()
     for a in was {
         match a {
@@ -322,6 +417,7 @@ fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[A
                 if stop || now < at {
                     keep.push(Alarm.At(at, tag))
                 } else {
+                    fired = true
                     let Outcome {
                         model: nextModel
                         quit: nextStop
@@ -336,12 +432,21 @@ fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[A
             }
         }
     }
-    Ok(Outcome {
+    Ok(Rang {
         model: acc
         quit: stop
         alarms: keep
         effects: effects
+        fired: fired
     })
+}
+
+type Rang[Model, M] = {
+    model Model
+    quit Bool
+    alarms Array[Alarm[M]]
+    effects Array[Effect[M]]
+    fired Bool
 }
 
 /// One subscription's next deadline, in the clock's own milliseconds.
@@ -361,6 +466,7 @@ type Timer = {
 type Fired[Model, M] = {
     model Model
     quit Bool
+    fired Bool
     timers Array[Timer]
     alarms Array[Alarm[M]]
     effects Array[Effect[M]]
@@ -379,6 +485,7 @@ fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[T
     let mut timers = schedule(&subs, &was, now)
     let mut acc = model
     let mut stop = false
+    let mut fired = false
     let mut alarms = Array.empty[Alarm[M]]()
     let mut effects = Array.empty[Effect[M]]()
     let mut i: usize = 0
@@ -392,6 +499,7 @@ fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[T
             at: 0
         }
         if t.ms > 0 && now >= t.at {
+            fired = true
             if s is Sub.Every(ms, tag) {
                 let Outcome {
                     model: nextModel
@@ -418,6 +526,7 @@ fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[T
     Ok(Fired {
         model: acc
         quit: stop
+        fired: fired
         timers: timers
         alarms: alarms
         effects: effects
@@ -525,6 +634,7 @@ type Alarm[M] = | At(at: i64, tag: pure fn() -> M)
 type Effect[M] =
     | Load(path: String, tag: pure fn(String?) -> M)
     | Launch(program: String, args: Array[String], tag: pure fn(Int?) -> M)
+    | Request(kind: String, payload: String, tag: pure fn(RequestResult) -> M)
     | Say(text: String)
     | Name(text: String)
 
@@ -626,6 +736,9 @@ fn perform[Model, M](app: App[Model, M], model: Model, cmd: Cmd[M], now: i64) ->
                 }
                 Spawn(program, args, tag) -> {
                     effects.push(Effect.Launch(program, args, tag))
+                }
+                Request(kind, payload, tag) -> {
+                    effects.push(Effect.Request(kind, payload, tag))
                 }
                 Print(text) -> {
                     effects.push(Effect.Say(text))

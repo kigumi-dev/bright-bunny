@@ -1,0 +1,85 @@
+import array from std/array
+import test from std/test
+import sty from github.com/kigumi-dev/exp/style
+
+type RequestModel = {
+    phase Int
+    result String
+}
+
+type RequestMsg =
+    | Begin
+    | Complete(res: RequestResult)
+
+pure fn requestInit() -> Step[RequestModel, RequestMsg] {
+    still(RequestModel {
+        phase: 0
+        result: ""
+    })
+}
+
+pure fn requestStep(m: RequestModel, msg: RequestMsg) -> Step[RequestModel, RequestMsg] {
+    match msg {
+        Begin -> Step {
+            model: RequestModel {
+                phase: 1
+                result: m.result
+            }
+            cmd: Cmd.Request("work", "payload", (res: RequestResult) => RequestMsg.Complete(res))
+        }
+        Complete(res) -> match res {
+            RequestOk(message) -> still(RequestModel {
+                phase: 2
+                result: message
+            })
+            RequestErr(message) -> still(RequestModel {
+                phase: 3
+                result: message
+            })
+        }
+    }
+}
+
+pure fn requestView(m: &RequestModel) -> Node[RequestMsg] {
+    Node.Text("phase=${m.phase} result=${m.result}")
+        |> onKeyName("x", RequestMsg.Begin)
+}
+
+pure fn requestSubs(m: &RequestModel) -> Sub[RequestMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+fn requestApp() -> App[RequestModel, RequestMsg] {
+    App {
+        init: requestInit
+        update: requestStep
+        view: requestView
+        subs: requestSubs
+    }
+}
+
+test "a request paints its pending view before the handler runs" {
+    let s = script(60, 4, Array.of[Bytes]("x".toBytes()), 1)
+    s.interruptAfter(5)
+    let captured = Array.of[u32](1, 2, 3)
+    let last = runWithRequest(s.clone(), sty.Profile.NoColor, requestApp(), move (kind: String, payload: String) => {
+        if kind != "work" || payload != "payload" || captured.len() != 3 {
+            return RequestErr("bad args")
+        }
+        RequestOk("ok")
+    })?
+    test.expectEq(last.phase, 2)?
+    test.expectEq(last.result, "ok")?
+    let writes = array.join(&s.writes(), "")
+    test.expectEq(writes.contains("phase=1"), true)?
+    test.expectEq(writes.contains("phase=2"), true)?
+}
+
+test "a request without a handler reports an error" {
+    let s = script(60, 4, Array.of[Bytes]("x".toBytes()), 1)
+    s.interruptAfter(5)
+    let last = runWith(s.clone(), sty.Profile.NoColor, requestApp())?
+    test.expectEq(last.phase, 3)?
+    test.expectEq(last.result, "no request handler is installed")?
+}
