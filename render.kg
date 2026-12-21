@@ -48,7 +48,20 @@ pure fn paintAll(lines: Array[String], st: sty.Style, p: sty.Profile) -> Array[S
     if st.isPlain() {
         return lines
     }
-    lines.map((l) => st.render(p, l))
+    let open = st.open(p)
+    if open == "" {
+        return lines
+    }
+    let close = st.close(p)
+    let mut out = Array.empty[String]()
+    for l in lines {
+        if l.contains("\u{1b}") {
+            out.push(st.render(p, &l))
+        } else {
+            out.push(open.concat(l).concat(close))
+        }
+    }
+    out
 }
 
 pure fn drawBorder[M](b: &sty.Border, edge: &sty.Style, kid: &alloc.Box[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
@@ -58,7 +71,28 @@ pure fn drawBorder[M](b: &sty.Border, edge: &sty.Style, kid: &alloc.Box[Node[M]]
         return renderOnly(kid, cols, rows, p)
     }
     let box = renderOnly(kid, slot.cols, slot.rows, p)
-    sty.frame(b, p, edge, &box, slot.cols)
+    frameBlock(b, p, edge, &box, slot.cols)
+}
+
+pure fn frameBlock(b: &sty.Border, p: sty.Profile, edge: &sty.Style, lines: &Array[String], innerCols: Int) -> Array[String] {
+    let mut out = Array.empty[String]()
+    let bar = b.horizontal.repeat(innerCols.toUsize() || 0)
+    out.push(edge.render(p, &b.topLeft.concat(bar).concat(b.topRight)))
+    let left = edge.render(p, &b.vertical)
+    let right = edge.render(p, &b.vertical)
+    let mut i: usize = 0
+    for i < lines.len() {
+        let body = padCols(&(lines.get(i) || ""), innerCols)
+        let sealed = if body.contains("\u{1b}") {
+            body.concat("\u{1b}[0m")
+        } else {
+            body
+        }
+        out.push(left.concat(sealed).concat(right))
+        i = i + 1
+    }
+    out.push(edge.render(p, &b.bottomLeft.concat(bar).concat(b.bottomRight)))
+    out
 }
 
 /// What a border leaves for its child: whether there was room to draw a frame
@@ -93,7 +127,148 @@ pure fn inner(cols: Int, rows: Int) -> Inner {
 }
 
 pure fn textLines(s: &String, cols: Int) -> Array[String] {
-    s.split("\n").map((line: &String) => fit.padRight(&tame(line), cols))
+    let raw = s.split("\n")
+    let mut out = Array.empty[String]()
+    for line in raw {
+        match fastPad(&line, cols) {
+            Some(padded) -> out.push(padded)
+            None -> out.push(fit.padRight(&tame(&line), cols))
+        }
+    }
+    out
+}
+
+/// Pads or clips a line that is printable ASCII/Japanese plus SGR escapes
+/// without measuring graphemes. Other text and control sequences take the
+/// general path.
+pure fn fastPad(s: &String, cols: Int) -> String? {
+    if cols < 0 {
+        return None
+    }
+    let n = s.len()
+    let mut i: usize = 0
+    let mut width = 0
+    for i < n {
+        let b = s[i]
+        if b == 0x1b {
+            if i + 1 >= n || s[i + 1] != 0x5b {
+                return None
+            }
+            i = i + 2
+            let mut done = false
+            for !done && i < n {
+                let c = s[i]
+                i = i + 1
+                if c >= 0x40 && c <= 0x7e {
+                    done = true
+                }
+            }
+            if !done {
+                return None
+            }
+        } else if b >= 0x20 && b < 0x7f {
+            width = width + 1
+            i = i + 1
+        } else if b >= 0xe2 && b <= 0xef && i + 2 < n {
+            let b1 = s[i + 1]
+            let b2 = s[i + 2]
+            if b1 < 0x80 || b1 > 0xbf || b2 < 0x80 || b2 > 0xbf {
+                return None
+            }
+            let cp = ((b & 0x0f).toInt() << 12) | ((b1 & 0x3f).toInt() << 6) | (b2 & 0x3f).toInt()
+            if b == 0xe2 {
+                if (cp >= 0x2010 && cp <= 0x2015) || cp == 0x2022 || cp == 0x2026 || (cp >= 0x2190 && cp <= 0x21ff) || (cp >= 0x2500 && cp <= 0x257f) || (cp >= 0x2580 && cp <= 0x259f) || cp == 0x2713 || cp == 0x2717 {
+                    width = width + 1
+                    i = i + 3
+                } else {
+                    return None
+                }
+            } else if cp == 0x3099 || cp == 0x309a || (cp >= 0x302a && cp <= 0x302d) {
+                return None
+            } else if (cp >= 0x3000 && cp <= 0x30ff) || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xff01 && cp <= 0xff60) {
+                width = width + 2
+                i = i + 3
+            } else {
+                return None
+            }
+        } else {
+            return None
+        }
+    }
+    if width < cols {
+        return Some(s.clone().concat(" ".repeat((cols - width).toUsize() || 0)))
+    }
+    if width == cols {
+        return Some(s.clone())
+    }
+    let mut out = text.StringBuilder.new()
+    i = 0
+    let mut used = 0
+    for i < n {
+        let b = s[i]
+        if b == 0x1b {
+            let start = i
+            i = i + 2
+            let mut done = false
+            for !done && i < n {
+                let c = s[i]
+                i = i + 1
+                if c >= 0x40 && c <= 0x7e {
+                    done = true
+                }
+            }
+            let mut j = start
+            for j < i {
+                out.pushByte(s[j])
+                j = j + 1
+            }
+        } else if b >= 0x20 && b < 0x7f {
+            if used < cols {
+                out.pushByte(b)
+                used = used + 1
+            }
+            i = i + 1
+        } else if b >= 0xe2 && b <= 0xef && i + 2 < n {
+            let b1 = s[i + 1]
+            let b2 = s[i + 2]
+            if b1 < 0x80 || b1 > 0xbf || b2 < 0x80 || b2 > 0xbf {
+                return None
+            }
+            let cp = ((b & 0x0f).toInt() << 12) | ((b1 & 0x3f).toInt() << 6) | (b2 & 0x3f).toInt()
+            let mut w = 2
+            if b == 0xe2 {
+                if (cp >= 0x2010 && cp <= 0x2015) || cp == 0x2022 || cp == 0x2026 || (cp >= 0x2190 && cp <= 0x21ff) || (cp >= 0x2500 && cp <= 0x257f) || (cp >= 0x2580 && cp <= 0x259f) || cp == 0x2713 || cp == 0x2717 {
+                    w = 1
+                } else {
+                    return None
+                }
+            } else if cp == 0x3099 || cp == 0x309a || (cp >= 0x302a && cp <= 0x302d) {
+                return None
+            } else if !((cp >= 0x3000 && cp <= 0x30ff) || (cp >= 0x4e00 && cp <= 0x9fff) || (cp >= 0xff01 && cp <= 0xff60)) {
+                return None
+            }
+            if used + w <= cols {
+                out.pushByte(s[i])
+                out.pushByte(s[i + 1])
+                out.pushByte(s[i + 2])
+                used = used + w
+            }
+            i = i + 3
+        } else {
+            return None
+        }
+    }
+    if cols > used {
+        out.push(" ".repeat((cols - used).toUsize() || 0))
+    }
+    Some(out.freeze() || "")
+}
+
+pure fn padCols(s: &String, cols: Int) -> String {
+    match fastPad(s, cols) {
+        Some(out) -> out
+        None -> fit.padRight(s, cols)
+    }
 }
 
 /// Replaces the control characters that move the cursor on their own with a
@@ -122,7 +297,7 @@ pure fn box(lines: Array[String], cols: Int, rows: Int) -> Array[String] {
     let want = rows.toUsize() || 0
     for i in 0..want {
         if lines.get(i) is Some(l) {
-            out.push(fit.padRight(&l, cols))
+            out.push(padCols(&l, cols))
         } else {
             out.push(" ".repeat(cols.toUsize() || 0))
         }
@@ -291,6 +466,45 @@ pure fn drawRow[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profile) 
         r = r + 1
     }
     out
+}
+
+/// A styled progress line for a blocking request, fitted to exactly `cols`
+/// cells. The runtime draws this on the bottom row while a request handler
+/// reports progress.
+pub pure fn progressBar(label: String, done: u64, total: u64, cols: Int, p: sty.Profile) -> String {
+    let pct: Int = if total > 0 {
+        ((done * 100) / total).toInt() || 0
+    } else {
+        0
+    }
+    let barWidth: Int = if cols > 64 {
+        24
+    } else if cols > 40 {
+        14
+    } else {
+        6
+    }
+    let filled = if total > 0 {
+        ((done * (barWidth.toU64() || 0)) / total).toInt() || 0
+    } else {
+        0
+    }
+    let clamped = if filled < 0 {
+        0
+    } else if filled > barWidth {
+        barWidth
+    } else {
+        filled
+    }
+    let bar = "#".repeat(clamped.toUsize() || 0).concat(".".repeat((barWidth - clamped).toUsize() || 0))
+    let raw = "  ${label}  [${bar}]  ${pct}%"
+    let fitted = padCols(&raw, cols)
+    let st = sty.plain().withFg(sty.Color.Indexed(51)).withBold(true)
+    let open = st.open(p)
+    if open == "" {
+        return fitted
+    }
+    open.concat(fitted).concat(st.close(p))
 }
 
 /// A cell of the screen, counted from the top-left corner.
