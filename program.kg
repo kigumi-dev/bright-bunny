@@ -20,7 +20,8 @@ const minI64: i64 = -9223372036854775807 - 1
 /// answers the model it ended with.
 ///
 /// SIGINT and SIGTERM end the loop normally, so the terminal is restored.
-/// SIGHUP is left to exp/term's termios hook because std/os does not expose it.
+/// SIGHUP is not a loop signal because std/os does not expose it; exp/term's
+/// fatal-signal hook restores the UI modes and termios instead.
 pub fn run[Model, M](host: os.Host, app: App[Model, M]) -> Model! {
     let start = (app.init)()
     runOnHost(host, app, start)
