@@ -3,22 +3,63 @@ import fit from github.com/kigumi-dev/exp/ansi
 import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 
-/// A single-column list and the row that holds the selection.
+/// A single-column list, its selected row, the window top, and the viewport
+/// height. The height lives here so `listStep` and `listView` use one value.
 pub type List = {
     pub items Array[String]
     pub at Int
+    pub top Int
+    pub rows Int
 }
 
+/// A selection change.
 pub type ListMsg =
+    /// Moves the selection by `by` rows.
     | Move(by: Int)
+    /// Moves the selection by `by` viewport pages.
+    | Page(by: Int)
+    /// Jumps to the first or last row.
     | ToEdge(right: Bool)
 
-/// A list over `items` with `at` clamped into range (0 when empty).
-pub pure fn list(items: Array[String], at: Int) -> List {
+/// A list over `items` with `at` clamped into range and a viewport of `rows`
+/// rows, scrolled so the selection is visible.
+pub pure fn list(items: Array[String], at: Int, rows: Int) -> List {
     let n = items.len().toInt() || 0
+    let r = if rows < 0 {
+        0
+    } else {
+        rows
+    }
+    let at2 = clampAt(at, n)
     List {
         items: items
-        at: clampAt(at, n)
+        at: at2
+        top: follow(n, at2, 0, r)
+        rows: r
+    }
+}
+
+/// Updates the viewport height while keeping the selection visible.
+pub pure fn listResize(l: List, rows: Int) -> List {
+    let List {
+        items
+        at: oldAt
+        top: oldTop
+        rows: oldRows
+    } = l
+    let _ = oldRows
+    let r = if rows < 0 {
+        0
+    } else {
+        rows
+    }
+    let n = items.len().toInt() || 0
+    let at = clampAt(oldAt, n)
+    List {
+        items: items
+        at: at
+        top: follow(n, at, oldTop, r)
+        rows: r
     }
 }
 
@@ -32,11 +73,47 @@ pure fn clampAt(at: Int, n: Int) -> Int {
     at
 }
 
-/// Applies one edit to the selection. The list keeps its items.
+pure fn clampTop(top: Int, maxTop: Int) -> Int {
+    if top < 0 {
+        return 0
+    }
+    if top > maxTop {
+        return maxTop
+    }
+    top
+}
+
+pure fn maxTopOf(n: Int, rows: Int) -> Int {
+    if rows <= 0 || n <= rows {
+        return 0
+    }
+    n - rows
+}
+
+/// Keeps `top` still while `at` is inside the window, moving it only when the
+/// selection leaves.
+pure fn follow(n: Int, at: Int, top: Int, rows: Int) -> Int {
+    if rows <= 0 {
+        return 0
+    }
+    let maxTop = maxTopOf(n, rows)
+    let mut t = clampTop(top, maxTop)
+    if at < t {
+        t = at
+    }
+    if at >= t + rows {
+        t = at - rows + 1
+    }
+    clampTop(t, maxTop)
+}
+
+/// Applies one selection change and scrolls only as far as needed.
 pub pure fn listStep(l: List, msg: ListMsg) -> List {
     let List {
         items
         at
+        top
+        rows
     } = l
     let n = items.len().toInt() || 0
     let cur = clampAt(at, n)
@@ -46,23 +123,48 @@ pub pure fn listStep(l: List, msg: ListMsg) -> List {
         n - 1
     }
     match msg {
-        Move(by) -> List {
-            items: items
-            at: clampAt(cur + by, n)
+        Move(by) -> {
+            let next = clampAt(cur + by, n)
+            List {
+                items: items
+                at: next
+                top: follow(n, next, top, rows)
+                rows: rows
+            }
         }
-        ToEdge(right) -> List {
-            items: items
-            at: if right {
+        Page(by) -> {
+            let step = if rows > 0 {
+                rows
+            } else {
+                10
+            }
+            let next = clampAt(cur + by * step, n)
+            let maxTop = maxTopOf(n, rows)
+            let moved = clampTop(top + by * step, maxTop)
+            List {
+                items: items
+                at: next
+                top: follow(n, next, moved, rows)
+                rows: rows
+            }
+        }
+        ToEdge(right) -> {
+            let next = if right {
                 last
             } else {
                 0
+            }
+            List {
+                items: items
+                at: next
+                top: follow(n, next, top, rows)
+                rows: rows
             }
         }
     }
 }
 
-/// Claims the selection keys and nothing else, so tab and enter travel on to
-/// the app.
+/// Claims selection keys, tab and enter still travel on to the app.
 pub pure fn listKey(k: key.Key) -> ListMsg? {
     if k.ctrl || k.alt {
         return None
@@ -70,13 +172,22 @@ pub pure fn listKey(k: key.Key) -> ListMsg? {
     match k.code {
         key.Code.Up -> Some(ListMsg.Move(-1))
         key.Code.Down -> Some(ListMsg.Move(1))
+        key.Code.Rune(c) -> if c == 'k' {
+            Some(ListMsg.Move(-1))
+        } else if c == 'j' {
+            Some(ListMsg.Move(1))
+        } else {
+            None
+        }
+        key.Code.PageUp -> Some(ListMsg.Page(-1))
+        key.Code.PageDown -> Some(ListMsg.Page(1))
         key.Code.Home -> Some(ListMsg.ToEdge(false))
         key.Code.End -> Some(ListMsg.ToEdge(true))
         _ -> None
     }
 }
 
-/// How the list draws, and what it shows while empty.
+/// How a list draws its marker, selected row, blurred rows, and empty state.
 pub type ListLook = {
     pub marker String
     pub selected sty.Style
@@ -84,6 +195,7 @@ pub type ListLook = {
     pub empty String
 }
 
+/// The default list appearance with a bold selection and a dim blur.
 pub pure fn listLook() -> ListLook {
     ListLook {
         marker: "> "
@@ -93,29 +205,15 @@ pub pure fn listLook() -> ListLook {
     }
 }
 
-/// The first row of the window that keeps `at` visible among `rows` rows.
-pure fn windowTop(at: Int, n: Int, rows: Int) -> Int {
-    if rows <= 0 || n <= rows || at < rows {
-        return 0
-    }
-    let top = at - rows + 1
-    let last = n - rows
-    if top > last {
-        last
-    } else {
-        top
-    }
-}
-
-/// The list as a view, `rows` rows tall. The window scrolls to keep the
-/// selected row visible, and the selection only takes focus while `on`.
-pub pure fn listView(l: &List, on: Bool, rows: Int, look: &ListLook) -> tui.Node[ListMsg] {
+/// The list as a view. The viewport height comes from the list model.
+pub pure fn listView(l: &List, on: Bool, look: &ListLook) -> tui.Node[ListMsg] {
+    let rows = l.rows
     if rows <= 0 {
         return tui.column(Array.empty[tui.Node[ListMsg]]())
     }
     let n = l.items.len().toInt() || 0
     let at = clampAt(l.at, n)
-    let top = windowTop(at, n, rows)
+    let top = follow(n, at, l.top, rows)
     let pad = " ".repeat(fit.textWidth(&look.marker).toUsize() || 0)
     let mut kids = Array.empty[tui.Node[ListMsg]]()
     for i in 0..rows {
