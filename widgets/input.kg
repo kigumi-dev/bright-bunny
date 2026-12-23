@@ -11,15 +11,33 @@ pub type Input = {
     pub caret Int
 }
 
+/// One edit to a single-line field.
 pub type InputMsg =
+    /// Inserts raw text at the caret without filtering.
     | Put(text: String)
+    /// Inserts pasted text, turning newlines and tabs into spaces and dropping
+    /// other control characters.
+    | Paste(text: String)
+    /// Removes the cluster before the caret.
     | Erase
+    /// Removes the cluster under the caret.
     | Delete
+    /// Moves the caret by `by` clusters.
     | Nudge(by: Int)
+    /// Moves the caret to the start or end of the field.
     | ToEdge(right: Bool)
+    /// Moves the caret by one word in `by`'s direction.
+    | MoveWord(by: Int)
+    /// Deletes everything before the caret.
+    | DeleteBefore
+    /// Deletes everything from the caret to the end.
+    | DeleteAfter
+    /// Deletes the word before the caret.
+    | DeleteWordBefore
+    /// Clears the whole field.
     | Wipe
 
-/// A field holding text, with the caret after it.
+/// A field holding `s`, with the caret after it.
 pub pure fn input(s: String) -> Input {
     Input {
         text: s.concat("")
@@ -27,12 +45,12 @@ pub pure fn input(s: String) -> Input {
     }
 }
 
+/// Splits `s` into grapheme clusters.
 pub pure fn clusters(s: &String) -> Array[String] {
     text.graphemes(s.concat(""))
 }
 
-/// How many terminal cells the text before the caret takes. Not the caret
-/// index: one cluster can be two cells wide.
+/// How many terminal cells the text before the caret takes.
 pub pure fn caretCol(i: &Input) -> Int {
     let cs = clusters(&i.text)
     let mut w = 0
@@ -45,10 +63,25 @@ pub pure fn caretCol(i: &Input) -> Int {
     w
 }
 
-/// Applies one edit. Every edit re-segments the whole line, which is what
-/// keeps a cluster whole: a ZWJ emoji arrives one scalar per key press, and
-/// each scalar has to join the cluster before it rather than become a cell of
-/// its own.
+/// Newlines and tabs become spaces and other control characters are dropped,
+/// so a paste cannot leave the one-line field.
+pure fn cleanText(s: &String) -> String {
+    let mut out = text.StringBuilder.new()
+    for c in s.chars() {
+        let n = c.toInt()
+        if n == 0x0a || n == 0x0d || n == 0x09 {
+            out.push(" ")
+        } else if n < 0x20 || n == 0x7f || (n >= 0x80 && n <= 0x9f) {
+            ()
+        } else {
+            out.push(text.fromChar(c))
+        }
+    }
+    out.freeze() || ""
+}
+
+/// Applies one edit. Every edit re-segments the whole line, keeping clusters
+/// whole when a sequence arrives one scalar at a time.
 pub pure fn inputStep(i: Input, msg: InputMsg) -> Input {
     let cs = clusters(&i.text)
     let n = cs.len().toInt() || 0
@@ -56,6 +89,14 @@ pub pure fn inputStep(i: Input, msg: InputMsg) -> Input {
     match msg {
         Put(t) -> {
             let head = joinUpTo(&cs, at).concat(t)
+            Input {
+                caret: clusters(&head).len().toInt() || 0
+                text: head.concat(joinFrom(&cs, at))
+            }
+        }
+        Paste(t) -> {
+            let clean = cleanText(&t)
+            let head = joinUpTo(&cs, at).concat(clean)
             Input {
                 caret: clusters(&head).len().toInt() || 0
                 text: head.concat(joinFrom(&cs, at))
@@ -89,6 +130,42 @@ pub pure fn inputStep(i: Input, msg: InputMsg) -> Input {
                 n
             } else {
                 0
+            }
+        }
+        MoveWord(by) -> Input {
+            text: i.text
+            caret: if by < 0 {
+                wordLeft(&cs, at)
+            } else {
+                wordRight(&cs, at)
+            }
+        }
+        DeleteBefore -> {
+            if at <= 0 {
+                return i
+            }
+            Input {
+                text: joinFrom(&cs, at)
+                caret: 0
+            }
+        }
+        DeleteAfter -> {
+            if at >= n {
+                return i
+            }
+            Input {
+                text: joinUpTo(&cs, at)
+                caret: at
+            }
+        }
+        DeleteWordBefore -> {
+            let from = wordLeft(&cs, at)
+            if from >= at {
+                return i
+            }
+            Input {
+                text: joinUpTo(&cs, from).concat(joinFrom(&cs, at))
+                caret: from
             }
         }
         Wipe -> input("")
@@ -126,19 +203,86 @@ pure fn joinFrom(cs: &Array[String], start: Int) -> String {
     out
 }
 
+pure fn blank(c: &String) -> Bool {
+    if c.chars().first() is Some(ch) {
+        return ch.toInt() <= 0x20
+    }
+    false
+}
+
+pure fn blankAt(cs: &Array[String], i: Int) -> Bool {
+    if i < 0 {
+        return false
+    }
+    let idx = i.toUsize() || 0
+    if idx >= cs.len() {
+        return false
+    }
+    if cs.with(idx, (c: &String) => blank(c)) is Some(hit) {
+        return hit
+    }
+    false
+}
+
+pure fn wordLeft(cs: &Array[String], at: Int) -> Int {
+    let n = cs.len().toInt() || 0
+    let mut i = clamp(at, n)
+    for i > 0 && blankAt(cs, i - 1) {
+        i = i - 1
+    }
+    for i > 0 && !blankAt(cs, i - 1) {
+        i = i - 1
+    }
+    i
+}
+
+pure fn wordRight(cs: &Array[String], at: Int) -> Int {
+    let n = cs.len().toInt() || 0
+    let mut i = clamp(at, n)
+    for i < n && blankAt(cs, i) {
+        i = i + 1
+    }
+    for i < n && !blankAt(cs, i) {
+        i = i + 1
+    }
+    i
+}
+
 /// Claims the keys a text field understands and nothing else, so tab and the
 /// app's own shortcuts travel on to whoever bound them.
 pub pure fn inputKey(k: key.Key) -> InputMsg? {
-    if k.alt {
-        return None
-    }
     if k.ctrl {
         return match k.code {
             key.Code.Rune(c) -> if c == 'u' {
-                Some(InputMsg.Wipe)
+                Some(InputMsg.DeleteBefore)
+            } else if c == 'k' {
+                Some(InputMsg.DeleteAfter)
+            } else if c == 'w' {
+                Some(InputMsg.DeleteWordBefore)
+            } else if c == 'a' {
+                Some(InputMsg.ToEdge(false))
+            } else if c == 'e' {
+                Some(InputMsg.ToEdge(true))
             } else {
                 None
             }
+            key.Code.Left -> Some(InputMsg.MoveWord(-1))
+            key.Code.Right -> Some(InputMsg.MoveWord(1))
+            _ -> None
+        }
+    }
+    if k.alt {
+        return match k.code {
+            key.Code.Rune(c) -> if c == 'b' {
+                Some(InputMsg.MoveWord(-1))
+            } else if c == 'f' {
+                Some(InputMsg.MoveWord(1))
+            } else {
+                None
+            }
+            key.Code.Left -> Some(InputMsg.MoveWord(-1))
+            key.Code.Right -> Some(InputMsg.MoveWord(1))
+            key.Code.Backspace -> Some(InputMsg.DeleteWordBefore)
             _ -> None
         }
     }
@@ -155,13 +299,14 @@ pub pure fn inputKey(k: key.Key) -> InputMsg? {
     }
 }
 
-/// How a field draws in its two states, and what it shows while empty.
+/// How a field draws in its focused and blurred states, plus its placeholder.
 pub type InputLook = {
     pub placeholder String
     pub focused sty.Style
     pub blurred sty.Style
 }
 
+/// The plain default input appearance; empty text shows a dim placeholder.
 pub pure fn inputLook() -> InputLook {
     InputLook {
         placeholder: ""
@@ -170,55 +315,87 @@ pub pure fn inputLook() -> InputLook {
     }
 }
 
-/// The window of the line that is shown when it is wider than `cells`: the
-/// first cluster to draw and how many cells of text precede it. The caret is
-/// always inside the window, which is what makes a long line scroll.
-pure fn window(cs: &Array[String], caret: Int, cells: Int) -> Int {
-    let mut total = 0
-    for n in 0..cs.len() {
-        total = total + (cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0)
-    }
-    if cells <= 0 || total <= cells {
-        return 0
-    }
-    let mut before = 0
-    for n in 0..cs.len() {
-        if (n.toInt() || 0) >= caret {
-            break
-        }
-        before = before + (cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0)
-    }
-    // One cell past the last column is where the caret sits after the final
-    // cluster, so the window has to reach it as well as the text.
-    if before < cells {
-        return 0
-    }
-    before - cells + 1
+type Window = {
+    text String
+    skip Int
 }
 
-pure fn cutFrom(cs: &Array[String], skip: Int) -> String {
-    let mut seen = 0
-    let mut out = ""
-    for n in 0..cs.len() {
-        let w = cs.with(n, (c: &String) => text.clusterWidth(c.concat(""))) || 0
-        if seen >= skip {
-            out = out.concat(cs.with(n, (c: &String) => c.concat("")) || "")
-        }
-        seen = seen + w
+pure fn clusterWidth(cs: &Array[String], i: usize) -> Int {
+    cs.with(i, (c: &String) => text.clusterWidth(c.concat(""))) || 0
+}
+
+/// Chooses the slice shown for a field of `cells` width. The slice starts on a
+/// cluster boundary and leaves one cell to the right of the caret when there
+/// is text beyond it.
+pure fn window(cs: &Array[String], caret: Int, cells: Int) -> Window {
+    let n = cs.len().toInt() || 0
+    let at = clamp(caret, n)
+    let mut total = 0
+    for i in 0..cs.len() {
+        total = total + clusterWidth(cs, i)
     }
-    out
+    if cells <= 0 || total <= cells {
+        return Window {
+            text: joinFrom(cs, 0)
+            skip: 0
+        }
+    }
+    let mut before = 0
+    for i in 0..cs.len() {
+        if (i.toInt() || 0) >= at {
+            break
+        }
+        before = before + clusterWidth(cs, i)
+    }
+    let atEnd = at >= n
+    let mut desired = if atEnd {
+        if before < cells {
+            0
+        } else {
+            before - cells + 1
+        }
+    } else if before + 1 < cells {
+        0
+    } else {
+        before - cells + 2
+    }
+    if desired < 0 {
+        desired = 0
+    }
+    if desired > before {
+        desired = before
+    }
+    let mut first = cs.len()
+    let mut skip = total
+    let mut seen = 0
+    for i in 0..cs.len() {
+        if seen >= desired && first == cs.len() {
+            first = i
+            skip = seen
+        }
+        seen = seen + clusterWidth(cs, i)
+    }
+    if first == cs.len() {
+        return Window {
+            text: ""
+            skip: total
+        }
+    }
+    Window {
+        text: joinFrom(cs, first.toInt() || 0)
+        skip: skip
+    }
 }
 
 /// The field as a view, `cells` wide. The width is an argument because a pure
-/// view cannot ask the layout how much room it was given, and scrolling a long
-/// line to keep the caret visible needs to know.
+/// view cannot ask the layout how much room it was given.
 pub pure fn inputView(i: &Input, on: Bool, cells: Int, l: &InputLook) -> tui.Node[InputMsg] {
     let cs = clusters(&i.text)
-    let skip = window(&cs, clamp(i.caret, cs.len().toInt() || 0), cells)
+    let w = window(&cs, clamp(i.caret, cs.len().toInt() || 0), cells)
     let shown = if i.text.len() == 0 && !on {
         l.placeholder.concat("")
     } else {
-        cutFrom(&cs, skip)
+        w.text
     }
     let paint = if on {
         l.focused
@@ -226,6 +403,10 @@ pub pure fn inputView(i: &Input, on: Bool, cells: Int, l: &InputLook) -> tui.Nod
         l.blurred
     }
     let line: tui.Node[InputMsg] = tui.styled(tui.Node.Text(fit.padRight(&shown, cells)), paint)
-    let body: tui.Node[InputMsg] = tui.cursorAt(line, caretCol(i) - skip, 0)
-    tui.focus(tui.onPaste(tui.onKey(body, inputKey), (t: String) => Some(InputMsg.Put(t))), on)
+    let mut col = caretCol(i) - w.skip
+    if col < 0 {
+        col = 0
+    }
+    let body: tui.Node[InputMsg] = tui.cursorAt(line, col, 0)
+    tui.focus(tui.onPaste(tui.onKey(body, inputKey), (t: String) => Some(InputMsg.Paste(t))), on)
 }

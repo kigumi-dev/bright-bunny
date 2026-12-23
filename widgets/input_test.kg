@@ -147,14 +147,19 @@ test "space types a space" {
     test.expectEq(pressed(input(""), named(key.Code.Space)).text, " ")?
 }
 
-test "ctrl+u wipes and other control keys are declined" {
+test "ctrl+u deletes before the caret, not the whole line" {
     let w = key.Key {
         code: key.Code.Rune('u')
         ctrl: true
         alt: false
         shift: false
     }
-    test.expectEq(pressed(input("abc"), w).text, "")?
+    let mid = input("abcd") |> inputStep(InputMsg.Nudge(-2))
+    let after = pressed(mid, w)
+    test.expectEq(after.text, "cd")?
+    test.expectEq(after.caret, 0)?
+    let end = pressed(input("abc"), w)
+    test.expectEq(end.text, "")?
     let c = key.Key {
         code: key.Code.Rune('c')
         ctrl: true
@@ -162,6 +167,98 @@ test "ctrl+u wipes and other control keys are declined" {
         shift: false
     }
     test.expectEq(inputKey(c) is None, true)?
+}
+
+test "ctrl+a/e/k/w and word motion edit around the caret" {
+    let base = input("one two three")
+    let beforeWord = pressed(base, ctrlRune('w'))
+    test.expectEq(beforeWord.text, "one two ")?
+    test.expectEq(beforeWord.caret, 8)?
+    let home = pressed(base, ctrlRune('a'))
+    test.expectEq(home.caret, 0)?
+    let end = pressed(home, ctrlRune('e'))
+    test.expectEq(end.caret, 13)?
+    let afterFirst = input("abc def") |> inputStep(InputMsg.ToEdge(false))
+    let cut = pressed(afterFirst, ctrlRune('k'))
+    test.expectEq(cut.text, "")?
+    let mid = pressed(input("one two three"), ctrlRune('a'))
+        |> inputStep(InputMsg.Nudge(2))
+        |> inputStep(InputMsg.MoveWord(1))
+    test.expectEq(pressed(mid, ctrlRune('k')).text, "one")?
+    let backward = input("one two") |> inputStep(InputMsg.MoveWord(-1))
+    test.expectEq(backward.caret, 4)?
+    let altB = key.Key {
+        code: key.Code.Rune('b')
+        ctrl: false
+        alt: true
+        shift: false
+    }
+    test.expectEq(inputKey(altB) is Some(InputMsg.MoveWord(-1)), true)?
+    let ctrlLeft = key.withCtrl(key.Code.Left)
+    test.expectEq(inputKey(ctrlLeft) is Some(InputMsg.MoveWord(-1)), true)?
+}
+
+pure fn ctrlRune(c: Char) -> key.Key {
+    key.Key {
+        code: key.Code.Rune(c)
+        ctrl: true
+        alt: false
+        shift: false
+    }
+}
+
+test "a paste keeps a field one line and drops escapes" {
+    let i = inputStep(input(""), InputMsg.Paste("ab\ncd"))
+    test.expectEq(i.text, "ab cd")?
+    test.expectEq(i.caret, 5)?
+    test.expectEq(caretCol(&i), 5)?
+    let escaped = inputStep(input(""), InputMsg.Paste("x\u{1b}[2Jy"))
+    test.expectEq(escaped.text.contains("\u{1b}"), false)?
+    let lines = tui.render(&inputView(&escaped, true, 10, &inputLook()), 10, 1, sty.Profile.NoColor)
+    test.expectEq((lines.get(0) || "").contains("\u{1b}"), false)?
+}
+
+test "Put preserves raw bytes for multiline editors" {
+    let i = inputStep(input(""), InputMsg.Put("ab\ncd"))
+    test.expectEq(i.text, "ab\ncd")?
+    test.expectEq(i.caret, 5)?
+}
+
+test "a wide cluster at the window edge keeps the caret aligned" {
+    let i = input("abc\u{4e16}def")
+    let v = inputView(&i, true, 5, &inputLook())
+    let out = tui.render(&v, 5, 1, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "def  ")?
+    test.expectEq(tui.cursorOf(&v, 5, 1) is Some(tui.Spot {
+        col: 3
+        row: 0
+    }), true)?
+}
+
+test "a one-cell field keeps the caret at its start visible" {
+    let i = input("abc")
+        |> inputStep(InputMsg.ToEdge(false))
+    let v = inputView(&i, true, 1, &inputLook())
+    let out = tui.render(&v, 1, 1, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "a")?
+    test.expectEq(tui.cursorOf(&v, 1, 1) is Some(tui.Spot {
+        col: 0
+        row: 0
+    }), true)?
+}
+
+test "a mid-line caret keeps text on its right visible" {
+    let i = Input {
+        text: "abcdefghijklmnop"
+        caret: 10
+    }
+    let v = inputView(&i, true, 5, &inputLook())
+    let out = tui.render(&v, 5, 1, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "hijkl")?
+    test.expectEq(tui.cursorOf(&v, 5, 1) is Some(tui.Spot {
+        col: 3
+        row: 0
+    }), true)?
 }
 
 test "tab is not claimed, so focus can still move" {
@@ -242,7 +339,7 @@ test "a focused field hears a key and a paste" {
     let i = input("")
     let n = inputView(&i, true, 8, &inputLook())
     test.expectEq(tui.dispatch(&n, rune('z')) is Some(InputMsg.Put("z")), true)?
-    test.expectEq(tui.dispatchPaste(&inputView(&i, true, 8, &inputLook()), "hi") is Some(InputMsg.Put("hi")), true)?
+    test.expectEq(tui.dispatchPaste(&inputView(&i, true, 8, &inputLook()), "hi") is Some(InputMsg.Paste("hi")), true)?
 }
 
 test "a field is one stop of the focus ring" {
