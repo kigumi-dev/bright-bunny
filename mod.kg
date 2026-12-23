@@ -1,16 +1,9 @@
-Module {
-    name: "github.com/kigumi-dev/bright-bunny"
-}
+Module { name: "github.com/kigumi-dev/bright-bunny" }
 
 Toolchain {
-    kigumi: Kigumi {
-        version: ">=0.1"
-    }
-    zig: Zig {
-        version: "0.17.0"
-    }
+    kigumi: Kigumi { version: ">=0.1" }
+    zig: Zig { version: "0.17.0" }
 }
-
 
 Require {
     name: "github.com/kigumi-dev/exp/ansi"
