@@ -3,17 +3,18 @@
 /// what should happen. An effect the runtime does not know is not expressible,
 /// which is the point: nothing can smuggle I/O into `update`.
 ///
-/// `Batch` runs its children in order, each child's whole cascade before the
-/// next. There is no separate ordered form because the runtime performs one
-/// effect at a time; a command that waits, waits the loop.
+/// `Batch` expands in place and runs its effects in order. An `Emit` message
+/// updates the model inside that sequence; any follow-up effects it asks for
+/// wait until the round finishes. `Quit` is a stop marker after everything
+/// before it (commands written after it are dropped).
 ///
 /// `After` fires once, unlike `Sub.Every`. `Read` answers `None` when the file
 /// cannot be read, `Spawn` `None` when the program cannot be run, so an app
 /// handles failure in `update` like any other message.
 ///
-/// `Print` writes outside the alt screen, so the line is still there after the
-/// app quits; the frame is repainted afterwards. `Title` sets the window
-/// title.
+/// `Print` writes one sanitized line outside the alt screen, so it is still
+/// there after the app quits; the frame is repainted afterwards. `Title` sets
+/// the window title.
 pub type Cmd[M] =
     | NoCmd
     | Emit(msg: M)
@@ -27,7 +28,8 @@ pub type Cmd[M] =
 
 /// Something the app wants to hear about for as long as the model says so.
 /// The runtime diffs subscriptions against the previous frame, so nothing has
-/// to be torn down by hand.
+/// to be torn down by hand. An `Every` interval of 0 or less is treated as
+/// 1 ms.
 pub type Sub[M] =
     | NoSub
     | Every(ms: i64, tag: pure fn() -> M)
@@ -57,8 +59,6 @@ pub pure fn still[Model, M](model: Model) -> Step[Model, M] {
     }
 }
 
-/// Rewrites the messages a command will produce, so a parent can run a child
-/// module's command without the child knowing.
 pure fn mapCmds[A, B](cs: Array[Cmd[A]], f: escaping pure fn(A) -> B) -> Array[Cmd[B]] {
     let mut out = Array.empty[Cmd[B]]()
     for c in cs {
@@ -67,6 +67,8 @@ pure fn mapCmds[A, B](cs: Array[Cmd[A]], f: escaping pure fn(A) -> B) -> Array[C
     out
 }
 
+/// Rewrites the messages a command will produce, so a parent can run a child
+/// module's command without the child knowing.
 pub pure fn mapCmd[A, B](c: Cmd[A], f: escaping pure fn(A) -> B) -> Cmd[B] {
     match c {
         NoCmd -> Cmd.NoCmd
@@ -81,7 +83,6 @@ pub pure fn mapCmd[A, B](c: Cmd[A], f: escaping pure fn(A) -> B) -> Cmd[B] {
     }
 }
 
-/// The same for subscriptions.
 pure fn mapSubs[A, B](list: Array[Sub[A]], f: escaping pure fn(A) -> B) -> Array[Sub[B]] {
     let mut out = Array.empty[Sub[B]]()
     for s in list {
@@ -90,6 +91,7 @@ pure fn mapSubs[A, B](list: Array[Sub[A]], f: escaping pure fn(A) -> B) -> Array
     out
 }
 
+/// Rewrites the messages a subscription will produce, matching `mapCmd`.
 pub pure fn mapSub[A, B](s: Sub[A], f: escaping pure fn(A) -> B) -> Sub[B] {
     match s {
         NoSub -> Sub.NoSub
