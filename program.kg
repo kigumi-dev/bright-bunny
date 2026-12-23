@@ -6,107 +6,129 @@ import keys from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 import term from github.com/kigumi-dev/exp/term
 
-/// How long to wait for input when nothing else is pending.
 const idleMs: Int = 50
-
-/// How many messages one event may cascade into. A cycle of `Cmd.Emit` is an
-/// app bug; the bound makes it an error with the terminal restored, rather
-/// than a stack overflow that skips every `drop` and leaves the shell raw.
+const escapeFlushMs: i64 = 25
+const pasteQuietMs: i64 = 100
 const emitBudget: Int = 10000
+const pushTitle: String = "\u{1b}[22;0t"
+const popTitle: String = "\u{1b}[23;0t"
+
+const maxI64: i64 = 9223372036854775807
+const minI64: i64 = -9223372036854775807 - 1
 
 /// Runs the app on a real terminal until it quits or is interrupted, and
-/// answers the model it ended with, so a view used to choose something can
-/// hand back what was chosen.
+/// answers the model it ended with.
 ///
-/// The terminal is restored when the loop ends or returns an error, and on
-/// SIGINT. It is not restored if the process is killed outright: `panic` does
-/// not unwind in this language, so neither `defer` nor `drop` runs, and
-/// SIGTERM and SIGHUP are not watched.
+/// SIGINT and SIGTERM end the loop normally, so the terminal is restored.
+/// SIGHUP is left to exp/term's termios hook because std/os does not expose it.
 pub fn run[Model, M](host: os.Host, app: App[Model, M]) -> Model! {
+    let start = (app.init)()
+    runOnHost(host, app, start)
+}
+
+/// Like `run`, but starts from a caller-built `Step`, so move-only initial
+/// data can be handed to the app without capturing it in `app.init`.
+pub fn runStep[Model, M](host: os.Host, app: App[Model, M], start: Step[Model, M]) -> Model! {
+    runOnHost(host, app, start)
+}
+
+fn runOnHost[Model, M](host: os.Host, app: App[Model, M], start: Step[Model, M]) -> Model! {
     let tty = term.open()?
     let signals = host.signals()
     let interrupt = signals.watch(os.Signal.Interrupt)?
+    let terminate = signals.watch(os.Signal.Terminate)?
     let resize = signals.watch(os.Signal.WindowChange)?
 
-    term.write(host, escape.enterAltScreen().concat(escape.hideCursor()).concat(escape.enableBracketedPaste()))?
+    term.write(host, pushTitle.concat(escape.enterAltScreen()).concat(escape.hideCursor()).concat(escape.enableBracketedPaste()))?
     defer restore(host)
 
-    // `tty` must outlive the loop. Discarding it here would drop the resource,
-    // whose `drop` restores the saved termios: raw mode would end and the
-    // terminal would echo every keystroke over the UI. Locals drop after the
-    // `defer`, which is the order we want -- leave the alt screen, then leave
-    // raw mode.
-    let outcome = runWith(live(host), sty.detect(host), app)
+    let outcome = runLoop(live(host), sty.detect(host), app, start)
     _ = tty.size()
     outcome
 }
 
-/// Runs the app against any backend, answering the model it ended with. This
-/// is the whole loop: give it a scripted backend and the behaviour is testable
-/// without a terminal. The backend is taken by value: a value built from a
-/// local borrow cannot be handed back out of `run`, so the caller owns it.
+/// Runs the app against any backend, answering the model it ended with.
 pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M]) -> Model! {
+    let start = (app.init)()
+    runLoop(b, profile, app, start)
+}
+
+/// Like `runWith`, with the initial step supplied by the caller.
+pub fn runWithStep[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M], start: Step[Model, M]) -> Model! {
+    runLoop(b, profile, app, start)
+}
+
+fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M], start: Step[Model, M]) -> Model! {
     let Step {
         model: initModel
         cmd: initCmd
-    } = (app.init)()
-    let Outcome {
-        model: firstModel
-        quit: firstQuit
-        alarms: firstAlarms
-        effects: firstEffects
-    } = perform(app, initModel, initCmd, b.nowMs())?
-    let mut quit = firstQuit
-    let mut model = firstModel
-    let mut alarms = firstAlarms
-    let mut fx = firstEffects
+    } = start
+    let mut model = initModel
+    let mut alarms = Array.empty[Alarm[M]]()
+    let mut fx = Array.empty[Effect[M]]()
+    let first = expand(initCmd, b.nowMs())
+    alarms.appendAll(first.alarms)
+    fx.appendAll(first.effects)
+    let mut requested = first.stop
+    let mut stop = false
+    let mut interrupted = false
     let mut repaint = false
-
-    let mut size = b.size()?
+    let mut dirty = true
+    let mut size = initialSize(&b)
     let mut frame = Array.empty[String]()
-    // Where the terminal cursor is, as the terminal has it. It is a property
-    // of the terminal rather than of the app, so the loop is the only place
-    // that can know it, and knowing it is what keeps an idle frame silent.
     let mut caret = Caret {
         shown: false
         col: 0
         row: 0
     }
+    let mut view = (app.view)(&model)
     let mut pending = "".toBytes()
-    // One deadline per flattened subscription, so a slow ticker is not starved
-    // by a fast one. Seeded before the first read, or that read would wait the
-    // whole idle timeout however short the app's shortest interval is.
+    let mut pendingAt: i64 = -1
+    let mut holdingEscape = false
+    let mut escapeAt: i64 = 0
     let initialSubs = (app.subs)(&model)
     let mut timers = schedule(&flatten(&initialSubs), &Array.empty[Timer](), b.nowMs())
 
-    // The size is handed over once before the first frame, as bubbletea does
-    // it: an app that lays itself out by the terminal's width has no other way
-    // to learn it, and waiting for the terminal to change is not an answer.
-    if !quit {
+    if !requested {
         let Outcome {
             model: sizedModel
             quit: sizedQuit
             alarms: sizedAlarms
             effects: sizedEffects
         } = fireResize(app, model, size, b.nowMs())?
-        quit = sizedQuit
+        requested = sizedQuit
         model = sizedModel
         alarms.appendAll(sizedAlarms)
         fx.appendAll(sizedEffects)
     }
 
-    for !quit {
-        // What the cascade asked for, in the order it asked. Running an effect
-        // can ask for another, so this drains rather than iterates; each round
-        // is consumed whole for the reason `perform` gives.
-        for fx.len() > 0 && !quit {
+    for !stop && !interrupted {
+        let mut spent = 0
+        for fx.len() > 0 && !stop && !interrupted {
             let round = fx
             fx = Array.empty[Effect[M]]()
             for e in round {
-                if quit {
-                    continue
+                if stop || interrupted {
+                    break
                 }
+                if spent >= emitBudget {
+                    return Err(Runaway { spent: spent })
+                }
+                spent = spent + 1
                 match e {
+                    Emit(msg) -> {
+                        let Outcome {
+                            model: nextModel
+                            quit: nextQuit
+                            alarms: nextAlarms
+                            effects: nextEffects
+                        } = advance(app, model, msg, b.nowMs())?
+                        model = nextModel
+                        requested = requested || nextQuit
+                        alarms.appendAll(nextAlarms)
+                        fx.appendAll(nextEffects)
+                        dirty = true
+                    }
                     Load(path, tag) -> {
                         let got = match b.readFile(path) {
                             Ok(text) -> Some(text)
@@ -118,18 +140,17 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                             alarms: loadedAlarms
                             effects: loadedEffects
                         } = advance(app, model, tag(got), b.nowMs())?
-                        quit = loadedQuit
                         model = loadedModel
+                        requested = requested || loadedQuit
                         alarms.appendAll(loadedAlarms)
                         fx.appendAll(loadedEffects)
+                        dirty = true
                     }
                     Launch(program, args, tag) -> {
                         let got = match b.exec(program, args) {
                             Ok(status) -> Some(status)
                             Err(_) -> None
                         }
-                        // The screen is gone either way: the backend hands it
-                        // over before it finds out whether the program runs.
                         repaint = true
                         let Outcome {
                             model: ranModel
@@ -137,10 +158,11 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                             alarms: ranAlarms
                             effects: ranEffects
                         } = advance(app, model, tag(got), b.nowMs())?
-                        quit = ranQuit
                         model = ranModel
+                        requested = requested || ranQuit
                         alarms.appendAll(ranAlarms)
                         fx.appendAll(ranEffects)
+                        dirty = true
                     }
                     Say(text) -> {
                         let line = escape.exitAltScreen().concat(tame(&text)).concat("\r\n")
@@ -150,17 +172,18 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                     Name(text) -> {
                         b.write(escape.setTitle(text))?
                     }
+                    Stop -> {
+                        stop = true
+                    }
                 }
             }
         }
 
-        if quit {
+        if stop || interrupted {
             break
         }
 
         if repaint {
-            // A child program or a printed line owned the screen; nothing the
-            // frame cache remembers is on it any more.
             repaint = false
             frame = Array.empty[String]()
             caret = Caret {
@@ -168,37 +191,77 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                 col: 0
                 row: 0
             }
-            b.write(escape.clearScreen())?
+            dirty = true
         }
-        let mut view = (app.view)(&model)
-        let Frame {
-            lines: nextFrame
-            wrote: wrote
-        } = paint(&b, &view, &size, frame, profile)?
-        frame = nextFrame
-        caret = place(&b, cursorOf(&view, size.cols, size.rows), caret, wrote)?
 
-        let chunk = b.read(waitMs(&timers, &alarms, b.nowMs()))?
-        // An empty read means the wait ran out. `decode` holds a trailing
-        // partial sequence back for the next read, so a lone `esc` would never
-        // arrive until another byte did; once the input has gone quiet there is
-        // no later byte to wait for.
-        let quiet = chunk.len() == 0
+        if dirty {
+            view = (app.view)(&model)
+            let Frame {
+                lines: nextFrame
+                wrote: wrote
+            } = paint(&b, &view, &size, frame, profile)?
+            frame = nextFrame
+            caret = place(&b, cursorOf(&view, size.cols, size.rows), caret, wrote)?
+            dirty = false
+        }
+
+        let now = b.nowMs()
+        let mut wait = waitMs(&timers, &alarms, now)
+        if holdingEscape {
+            let left = escapeAt - now
+            if left < wait {
+                wait = math.max(0, left)
+            }
+        }
+        let chunk = b.read(wait)?
+
         pending = pending.concat(chunk)
-        let decoded = if quiet {
-            keys.flush(&pending)
-        } else {
-            keys.decode(&pending)
-        }
+        let decoded = keys.decode(&pending)
         pending = pending.slice(decoded.used, pending.len()) || "".toBytes()
+        let mut events = move decoded.events
 
-        for event in decoded.events {
-            if quit {
+        let readNow = b.nowMs()
+        if pending.len() == 0 {
+            holdingEscape = false
+            escapeAt = 0
+            pendingAt = -1
+        } else {
+            if pendingAt < 0 {
+                pendingAt = readNow
+            }
+            if escapePending(&pending) {
+                if !holdingEscape {
+                    holdingEscape = true
+                    escapeAt = satAdd(readNow, escapeFlushMs)
+                }
+            } else {
+                holdingEscape = false
+                escapeAt = 0
+                let quiet = wait >= idleMs || readNow - pendingAt >= pasteQuietMs
+                if chunk.len() == 0 && quiet {
+                    let flushed = keys.flush(&pending)
+                    pending = pending.slice(flushed.used, pending.len()) || "".toBytes()
+                    events.appendAll(flushed.events)
+                    pendingAt = -1
+                }
+            }
+        }
+        if chunk.len() == 0 && holdingEscape && readNow >= escapeAt {
+            let flushed = keys.flush(&pending)
+            pending = pending.slice(flushed.used, pending.len()) || "".toBytes()
+            events.appendAll(flushed.events)
+            holdingEscape = false
+            escapeAt = 0
+            pendingAt = -1
+        }
+
+        for event in events {
+            if requested || stop {
                 break
             }
             let hit = match event {
-                keys.Event.KeyPress(k) -> dispatch(&view, k)
-                keys.Event.Paste(t) -> dispatchPaste(&view, t)
+                keys.Event.KeyPress(k) -> dispatchAt(&view, k, size.cols, size.rows)
+                keys.Event.Paste(t) -> dispatchPasteAt(&view, t, size.cols, size.rows)
             }
             if hit is Some(msg) {
                 let Outcome {
@@ -207,24 +270,29 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                     alarms: nextAlarms
                     effects: nextEffects
                 } = advance(app, model, msg, b.nowMs())?
-                quit = nextQuit
                 model = nextModel
+                requested = requested || nextQuit
                 alarms.appendAll(nextAlarms)
                 fx.appendAll(nextEffects)
+                dirty = true
                 view = (app.view)(&model)
             }
         }
 
         if b.interrupted() {
-            quit = true
+            interrupted = true
+        }
+        if interrupted {
+            break
         }
 
-        if !quit && b.resized() {
-            // A failed read keeps the size the loop already had: a momentary
-            // ioctl failure must not redraw the whole screen at some other
-            // size.
-            size = b.size() || size
-            // The old frame no longer describes the screen.
+        if !requested && b.resized() {
+            match b.size() {
+                Ok(got) -> if got.cols > 0 && got.rows > 0 {
+                    size = got
+                }
+                Err(_) -> {}
+            }
             frame = Array.empty[String]()
             b.write(escape.clearScreen())?
             let Outcome {
@@ -233,46 +301,73 @@ pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model,
                 alarms: grownAlarms
                 effects: grownEffects
             } = fireResize(app, model, size, b.nowMs())?
-            quit = grownQuit
             model = grownModel
+            requested = grownQuit
             alarms.appendAll(grownAlarms)
             fx.appendAll(grownEffects)
+            dirty = true
         }
 
-        if !quit {
+        if !requested {
             let Fired {
                 model: tickedModel
                 quit: tickedQuit
+                fired: tickedFired
                 timers: nextTimers
                 alarms: tickedAlarms
                 effects: tickedEffects
             } = fireTimers(app, model, b.nowMs(), timers)?
-            quit = tickedQuit
-            timers = nextTimers
             model = tickedModel
+            requested = tickedQuit
+            timers = nextTimers
             alarms.appendAll(tickedAlarms)
             fx.appendAll(tickedEffects)
+            if tickedFired {
+                dirty = true
+            }
         }
 
-        if !quit {
-            let Outcome {
+        if !requested {
+            let Rang {
                 model: rungModel
                 quit: rungQuit
+                fired: rungFired
                 alarms: keptAlarms
                 effects: rungEffects
             } = fireAlarms(app, model, b.nowMs(), alarms)?
-            quit = rungQuit
             model = rungModel
+            requested = rungQuit
             alarms = keptAlarms
             fx.appendAll(rungEffects)
+            if rungFired {
+                dirty = true
+            }
         }
     }
     Ok(model)
 }
 
 fn restore(host: os.Host) {
-    let tail = escape.disableBracketedPaste().concat(escape.showCursor()).concat(escape.exitAltScreen())
+    let tail = escape.disableBracketedPaste().concat(escape.showCursor()).concat(escape.exitAltScreen()).concat(popTitle)
     let _ = term.write(host, tail)
+}
+
+fn defaultSize() -> term.Size {
+    term.Size {
+        cols: 80
+        rows: 24
+    }
+}
+
+fn initialSize[B: Backend](b: &B) -> term.Size {
+    match b.size() {
+        Ok(s) -> if s.cols > 0 && s.rows > 0 {
+            s
+        } else {
+            defaultSize()
+        }
+        Err(_) -> defaultSize()
+    }
 }
 
 /// Hands the new size to every `OnResize` subscription.
@@ -308,13 +403,21 @@ fn fireResize[Model, M](app: App[Model, M], model: Model, size: term.Size, now: 
     })
 }
 
+type Rang[Model, M] = {
+    model Model
+    quit Bool
+    fired Bool
+    alarms Array[Alarm[M]]
+    effects Array[Effect[M]]
+}
+
 /// Fires the one-shot `After` commands whose deadline has passed, dropping
-/// each as it fires. The ones still waiting come back out, along with any the
-/// app asked for while being told.
-fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Alarm[M]]) -> Outcome[Model, M]! {
+/// each as it fires.
+fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Alarm[M]]) -> Rang[Model, M]! {
     let mut keep = Array.empty[Alarm[M]]()
     let mut acc = model
     let mut stop = false
+    let mut fired = false
     let mut effects = Array.empty[Effect[M]]()
     for a in was {
         match a {
@@ -322,6 +425,7 @@ fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[A
                 if stop || now < at {
                     keep.push(Alarm.At(at, tag))
                 } else {
+                    fired = true
                     let Outcome {
                         model: nextModel
                         quit: nextStop
@@ -336,63 +440,80 @@ fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[A
             }
         }
     }
-    Ok(Outcome {
+    Ok(Rang {
         model: acc
         quit: stop
+        fired: fired
         alarms: keep
         effects: effects
     })
 }
 
-/// One subscription's next deadline, in the clock's own milliseconds.
-///
-/// Identity is the interval plus the ordinal among subscriptions sharing that
-/// interval, not the position in the list. Keying by position hands a timer
-/// another timer's deadline whenever the app reorders a same-length list, and
-/// a 100-second timer inheriting a 10-millisecond deadline fires a thousand
-/// times over.
 type Timer = {
     ms i64
     nth Int
     at i64
 }
 
-/// What `fireTimers` carries back out.
 type Fired[Model, M] = {
     model Model
     quit Bool
+    fired Bool
     timers Array[Timer]
     alarms Array[Alarm[M]]
     effects Array[Effect[M]]
 }
 
-/// Fires the `Every` subscriptions whose deadline has passed, each on its own
-/// schedule.
-///
-/// A tick that the loop was too slow to deliver is dropped rather than
-/// delivered late in a burst, but the phase is kept: the next deadline counts
-/// from the one that was missed, so a 10 ms ticker stays on 10 ms boundaries
-/// instead of drifting by however long each frame took.
 fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Timer]) -> Fired[Model, M]! {
-    let raw = (app.subs)(&model)
-    let subs = flatten(&raw)
-    let mut timers = schedule(&subs, &was, now)
     let mut acc = model
     let mut stop = false
+    let mut fired = false
     let mut alarms = Array.empty[Alarm[M]]()
     let mut effects = Array.empty[Effect[M]]()
-    let mut i: usize = 0
-    for s in subs {
-        if stop {
-            break
+    let mut timers = schedule(&flatten(&(app.subs)(&acc)), &was, now)
+    let mut again = true
+    for again && !stop {
+        again = false
+        let raw = (app.subs)(&acc)
+        let subs = flatten(&raw)
+        let mut next = schedule(&subs, &timers, now)
+        let mut due: usize? = None
+        let mut i: usize = 0
+        for i < subs.len() {
+            let t = next.get(i) || Timer {
+                ms: 0
+                nth: 0
+                at: 0
+            }
+            if t.ms > 0 && now >= t.at {
+                due = Some(i)
+                break
+            }
+            i = i + 1
         }
-        let t = timers.get(i) || Timer {
-            ms: 0
-            nth: 0
-            at: 0
-        }
-        if t.ms > 0 && now >= t.at {
-            if s is Sub.Every(ms, tag) {
+        if due is Some(at) {
+            let t = next.get(at) || Timer {
+                ms: 0
+                nth: 0
+                at: 0
+            }
+            let after = stepPast(t.at, t.ms, now)
+            let _ = next.withMut(at, (x: &mut Timer) => {
+                *x = Timer {
+                    ms: t.ms
+                    nth: t.nth
+                    at: after
+                }
+            })
+            timers = next
+            fired = true
+            again = true
+            let found = subs.with(at, (s: &Sub[M]) => if s is Sub.Every(ms, tag) {
+                Some(tag)
+            } else {
+                None
+            })
+            if found is Some(Some(tag)) {
                 let Outcome {
                     model: nextModel
                     quit: nextStop
@@ -404,42 +525,47 @@ fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[T
                 alarms.appendAll(nextAlarms)
                 effects.appendAll(nextEffects)
             }
-            let next = stepPast(t.at, t.ms, now)
-            let _ = timers.withMut(i, (x: &mut Timer) => {
-                *x = Timer {
-                    ms: t.ms
-                    nth: t.nth
-                    at: next
-                }
-            })
+        } else {
+            timers = next
         }
-        i = i + 1
     }
     Ok(Fired {
         model: acc
         quit: stop
+        fired: fired
         timers: timers
         alarms: alarms
         effects: effects
     })
 }
 
-/// The first deadline after `now`, counting whole periods from `at`. Falls back
-/// to `now + ms` if the clock jumped far enough that counting would spin.
+pure fn clampI128(v: i128) -> i64 {
+    if v > maxI64.toI128() {
+        return maxI64
+    }
+    if v < minI64.toI128() {
+        return minI64
+    }
+    v.toInt() || 0
+}
+
+pure fn satAdd(a: i64, b: i64) -> i64 {
+    clampI128(a.toI128() + b.toI128())
+}
+
+/// The first deadline after `now`, counting whole periods from `at`.
 pure fn stepPast(at: i64, ms: i64, now: i64) -> i64 {
     if ms <= 0 {
         return now
     }
-    let behind = now - at
+    let step = ms.toI128()
+    let behind = now.toI128() - at.toI128()
     if behind < 0 {
-        return at + ms
+        return clampI128(at.toI128() + step)
     }
-    at + ms * (behind / ms + 1)
+    clampI128(at.toI128() + step * (behind / step + 1))
 }
 
-/// A deadline for every subscription, carrying over the one each subscription
-/// already had. A subscription the app has just added starts from `now`; one it
-/// has dropped takes its deadline with it.
 pure fn schedule[M](subs: &Array[Sub[M]], was: &Array[Timer], now: i64) -> Array[Timer] {
     let mut out = Array.empty[Timer]()
     let mut seen = Array.empty[i64]()
@@ -455,7 +581,7 @@ pure fn schedule[M](subs: &Array[Sub[M]], was: &Array[Timer], now: i64) -> Array
         out.push(Timer {
             ms: ms
             nth: nth
-            at: carried(was, ms, nth) || (now + ms)
+            at: carried(was, ms, nth) || satAdd(now, ms)
         })
     }
     out
@@ -470,8 +596,6 @@ pure fn carried(was: &Array[Timer], ms: i64, nth: Int) -> i64? {
     None
 }
 
-/// How long the loop may wait for input before a timer or an alarm needs
-/// servicing.
 pure fn waitMs[M](timers: &Array[Timer], alarms: &Array[Alarm[M]], now: i64) -> Int {
     let mut wait = idleMs
     for i in 0..timers.len() {
@@ -491,46 +615,54 @@ pure fn waitMs[M](timers: &Array[Timer], alarms: &Array[Alarm[M]], now: i64) -> 
 
 pure fn alarmLeft[M](a: &Alarm[M], now: i64) -> Int {
     match a {
-        At(at, tag) -> at - now
+        At(at, tag) -> clampI128(at.toI128() - now.toI128())
     }
 }
 
 pure fn leftOn(timers: &Array[Timer], i: usize, now: i64) -> Int? {
     if timers.with(i, (t: &Timer) => t.ms > 0) is Some(true) {
         let at = timers.with(i, (t: &Timer) => t.at) || now
-        return Some(at - now)
+        return Some(clampI128(at.toI128() - now.toI128()))
     }
     None
 }
 
 pure fn everyMs[M](s: &Sub[M]) -> i64 {
     if s is Sub.Every(ms, tag) {
+        if ms <= 0 {
+            return 1
+        }
         return ms
     }
     0
 }
 
-/// A one-shot `Cmd.After` the loop is holding until its deadline. An ADT
-/// rather than a record because the tag is a closure, which a record field
-/// cannot hold (`E413`).
+const pasteOpen: String = "\u{1b}[200~"
+
+/// Whether pending bytes are an incomplete escape sequence that should be
+/// resolved after the short input pause. A partial paste or UTF-8 rune must
+/// not be cut at an arbitrary timeout.
+pure fn escapePending(buf: &Bytes) -> Bool {
+    if buf.len() == 0 {
+        return false
+    }
+    if buf.matchesAt(pasteOpen.toBytes(), 0) {
+        return false
+    }
+    let first = buf.get(0) || 0
+    first == 0x1b || first == 0x9b || first == 0x9d || first == 0x90 || first == 0x98 || first == 0x9e || first == 0x9f
+}
+
 type Alarm[M] = | At(at: i64, tag: pure fn() -> M)
 
-/// An effect the loop has to run for the app, collected rather than performed
-/// where it was found.
-///
-/// Why collected: a function that takes the backend and gives back a model is
-/// read as returning a borrow of it (`E2160`), so the model could never leave
-/// `perform` again. The cascade stays free of the backend and the loop, which
-/// owns it, performs what the cascade asked for.
 type Effect[M] =
     | Load(path: String, tag: pure fn(String?) -> M)
     | Launch(program: String, args: Array[String], tag: pure fn(Int?) -> M)
     | Say(text: String)
     | Name(text: String)
+    | Emit(msg: M)
+    | Stop
 
-/// The outcome of feeding one message through the app: the model, whether it
-/// asked to stop, the one-shot alarms it now owes, and the effects the loop
-/// has to run.
 type Outcome[Model, M] = {
     model Model
     quit Bool
@@ -538,126 +670,84 @@ type Outcome[Model, M] = {
     effects Array[Effect[M]]
 }
 
-/// Raised when a `Cmd.Emit` cascade passes `emitBudget`.
+type Expanded[M] = {
+    stop Bool
+    alarms Array[Alarm[M]]
+    effects Array[Effect[M]]
+}
+
 @impl(Error)
 type Runaway = {
     spent Int
 }
 
 fn Runaway.message(self) -> String {
-    "update emitted ${self.spent} messages without settling: Cmd.Emit is in a cycle"
+    "update and effects did not settle after ${self.spent} steps"
 }
 
 fn advance[Model, M](app: App[Model, M], model: Model, msg: M, now: i64) -> Outcome[Model, M]! {
-    let step = (app.update)(model, msg)
-    perform(app, step.model, step.cmd, now)
-}
-
-/// Expands a command into the flat list the cascade runs, in order. Only
-/// `Batch` expands; the depth is the nesting the app wrote, not the length of
-/// any cascade, so recursing here cannot run away.
-pure fn flatCmd[M](cmd: Cmd[M]) -> Array[Cmd[M]] {
-    match cmd {
-        Batch(cs) -> flatMany(cs)
-        other -> Array.of(other)
-    }
-}
-
-pure fn flatMany[M](cs: Array[Cmd[M]]) -> Array[Cmd[M]] {
-    let mut out = Array.empty[Cmd[M]]()
-    for c in cs {
-        out.appendAll(flatCmd(c))
-    }
-    out
-}
-
-/// Runs a command, feeding anything it emits straight back through `update`.
-///
-/// Commands run in the order the app asked for them, a whole round at a time:
-/// everything the round was given, then everything that round emitted. A
-/// message emitted by the first of three commands is therefore delivered after
-/// the other two, not between them. Elm and bubbletea make no ordering promise
-/// inside a batch at all, so this is the stronger guarantee of the two.
-///
-/// Why rounds rather than a stack: the cascade carries the app's closures out
-/// in `effects`, and taking those out of a list the function still holds makes
-/// the checker read the result as borrowing that list (`E2160`). Consuming
-/// each round whole leaves nothing to borrow. Recursion is not an option
-/// either -- `Emit` would recurse once per message with no bound.
-fn perform[Model, M](app: App[Model, M], model: Model, cmd: Cmd[M], now: i64) -> Outcome[Model, M]! {
-    let mut acc = model
-    let mut work = flatCmd(cmd)
-    let mut spent = 0
-    let mut alarms = Array.empty[Alarm[M]]()
-    let mut effects = Array.empty[Effect[M]]()
-    let mut stop = false
-    for work.len() > 0 && !stop {
-        let round = work
-        let mut later = Array.empty[Cmd[M]]()
-        for c in round {
-            if stop {
-                continue
-            }
-            match c {
-                NoCmd -> {}
-                Quit -> {
-                    stop = true
-                }
-                Emit(m) -> {
-                    if spent >= emitBudget {
-                        return Err(Runaway { spent: spent })
-                    }
-                    spent = spent + 1
-                    let Step {
-                        model: nextModel
-                        cmd: nextCmd
-                    } = (app.update)(acc, m)
-                    later.appendAll(flatCmd(nextCmd))
-                    acc = nextModel
-                }
-                Batch(cs) -> {
-                    later.appendAll(flatMany(cs))
-                }
-                After(ms, tag) -> {
-                    alarms.push(Alarm.At(now + ms, tag))
-                }
-                Read(path, tag) -> {
-                    effects.push(Effect.Load(path, tag))
-                }
-                Spawn(program, args, tag) -> {
-                    effects.push(Effect.Launch(program, args, tag))
-                }
-                Print(text) -> {
-                    effects.push(Effect.Say(text))
-                }
-                Title(text) -> {
-                    effects.push(Effect.Name(text))
-                }
-            }
-        }
-        work = later
-    }
+    let Step {
+        model: stepModel
+        cmd: stepCmd
+    } = (app.update)(model, msg)
+    let Expanded {
+        stop: exStop
+        alarms: exAlarms
+        effects: exEffects
+    } = expand(stepCmd, now)
     Ok(Outcome {
-        model: acc
-        quit: stop
-        alarms: alarms
-        effects: effects
+        model: stepModel
+        quit: exStop
+        alarms: exAlarms
+        effects: exEffects
     })
 }
 
-/// Where the loop last left the terminal's cursor.
+/// Expands a command into effects in the order it was written. `Quit` is a
+/// stop marker after everything before it; commands after it are dropped.
+pure fn expand[M](cmd: Cmd[M], now: i64) -> Expanded[M] {
+    let mut alarms = Array.empty[Alarm[M]]()
+    let mut effects = Array.empty[Effect[M]]()
+    let mut stop = false
+    match cmd {
+        NoCmd -> {}
+        Quit -> {
+            effects.push(Effect.Stop)
+            stop = true
+        }
+        Emit(m) -> effects.push(Effect.Emit(m))
+        Batch(cs) -> {
+            for c in cs {
+                if stop {
+                    break
+                }
+                let ex = expand(c, now)
+                alarms.appendAll(ex.alarms)
+                effects.appendAll(ex.effects)
+                if ex.stop {
+                    stop = true
+                }
+            }
+        }
+        After(ms, tag) -> alarms.push(Alarm.At(satAdd(now, ms), tag))
+        Read(path, tag) -> effects.push(Effect.Load(path, tag))
+        Spawn(program, args, tag) -> effects.push(Effect.Launch(program, args, tag))
+        Print(text) -> effects.push(Effect.Say(text))
+        Title(text) -> effects.push(Effect.Name(text))
+    }
+    Expanded {
+        stop: stop
+        alarms: alarms
+        effects: effects
+    }
+}
+
 type Caret = {
     shown Bool
     col Int
     row Int
 }
 
-/// Parks the terminal cursor where the view asked for it, or hides it when the
-/// view asked for nothing, and answers where it now is.
-///
-/// Nothing is written unless something changed: a frame that painted has moved
-/// the hardware cursor and has to park it again, but an idle frame leaves it
-/// where it already is, so a still screen is silent.
 fn place[B: Backend](b: &B, spot: Spot?, was: Caret, painted: Bool) -> Caret! {
     if spot is Some(sp) {
         let here = was.shown && was.col == sp.col && was.row == sp.row
@@ -686,16 +776,11 @@ fn place[B: Backend](b: &B, spot: Spot?, was: Caret, painted: Bool) -> Caret! {
     })
 }
 
-/// The lines now on the screen, and whether anything was written to get
-/// there. `place` needs the second half: a repaint leaves the hardware cursor
-/// wherever the last line ended, so the caret has to be parked again -- but
-/// only then.
 type Frame = {
     lines Array[String]
     wrote Bool
 }
 
-/// Writes only the lines that changed since the previous frame.
 fn paint[B: Backend, M](b: &B, view: &Node[M], size: &term.Size, prev: Array[String], p: sty.Profile) -> Frame! {
     let next = render(view, size.cols, size.rows, p)
     let mut out = text.StringBuilder.new()

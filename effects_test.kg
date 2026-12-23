@@ -186,10 +186,12 @@ test "a Spawn command answers None when the program will not run" {
     test.expectEq(m.log, "failed")?
 }
 
-test "the screen is cleared after a child program had it" {
+test "the screen is repainted after a child program without clearing it" {
     let s = script(20, 1, fxInputs("q"), 1)
     let _ = runWith(s.clone(), sty.Profile.NoColor, fxApp(runTrue))?
-    test.expectEq(array.join(&s.writes(), "").contains(escape.clearScreen()), true)?
+    let w = array.join(&s.writes(), "")
+    test.expectEq(w.contains(escape.clearScreen()), false)?
+    test.expectEq(w.contains("log=0"), true)?
 }
 
 test "a printed line is written outside the alt screen" {
@@ -197,8 +199,9 @@ test "a printed line is written outside the alt screen" {
     let _ = runWith(s.clone(), sty.Profile.NoColor, fxApp(printLine))?
     let w = array.join(&s.writes(), "")
     test.expectEq(w.contains(escape.exitAltScreen().concat("done: 7\r\n").concat(escape.enterAltScreen())), true)?
-    // The alt screen comes back blank, so the frame has to be drawn again.
-    test.expectEq(w.contains(escape.clearScreen()), true)?
+    // The frame cache is reset and every row is written again.
+    test.expectEq(w.contains("log= pings=0"), true)?
+    test.expectEq(w.contains(escape.clearScreen()), false)?
 }
 
 test "a printed line cannot smuggle a second line in" {
@@ -272,4 +275,185 @@ test "mapCmd leaves the commands that carry no message alone" {
         false
     }
     test.expectEq(held && named, true)?
+}
+
+// ------------------------------------------------------- ordered effects
+type QuitModel = {
+    log String
+}
+
+type QuitMsg =
+    | Go
+    | Note(c: String)
+
+pure fn quitInit() -> Step[QuitModel, QuitMsg] {
+    still(QuitModel { log: "init" })
+}
+
+pure fn quitStep(m: QuitModel, msg: QuitMsg) -> Step[QuitModel, QuitMsg] {
+    match msg {
+        Go -> Step {
+            model: QuitModel {
+                ..m
+                log: "leaving"
+            }
+            cmd: Cmd.Batch(Array.of[Cmd[QuitMsg]](Cmd.Print("bye"), Cmd.Title("done"), Cmd.Quit))
+        }
+        Note(c) -> still(QuitModel {
+            ..m
+            log: m.log.concat(c)
+        })
+    }
+}
+
+pure fn quitView(m: &QuitModel) -> Node[QuitMsg] {
+    Node.Text("log=${m.log}") |> onKeyName("q", QuitMsg.Go)
+}
+
+pure fn quitSubs(m: &QuitModel) -> Sub[QuitMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+fn quitApp(init: escaping pure fn() -> Step[QuitModel, QuitMsg]) -> App[QuitModel, QuitMsg] {
+    App {
+        init: init
+        update: quitStep
+        view: quitView
+        subs: quitSubs
+    }
+}
+
+pure fn quitInitBatch() -> Step[QuitModel, QuitMsg] {
+    Step {
+        model: QuitModel { log: "init" }
+        cmd: Cmd.Batch(Array.of[Cmd[QuitMsg]](Cmd.Print("hello"), Cmd.Title("early"), Cmd.Quit))
+    }
+}
+
+test "Print and Title before Quit in an update reach the terminal" {
+    let s = script(20, 1, fxInputs("q"), 1)
+    let m = runWith(s.clone(), sty.Profile.NoColor, quitApp(quitInit))?
+    test.expectEq(m.log, "leaving")?
+    let w = array.join(&s.writes(), "")
+    test.expectEq(w.contains("bye"), true)?
+    test.expectEq(w.contains(escape.setTitle("done")), true)?
+}
+
+test "Init Print and Title before Quit reach the terminal" {
+    let s = script(20, 1, fxInputs(), 1)
+    let _ = runWith(s.clone(), sty.Profile.NoColor, quitApp(quitInitBatch))?
+    let w = array.join(&s.writes(), "")
+    test.expectEq(w.contains("hello"), true)?
+    test.expectEq(w.contains(escape.setTitle("early")), true)?
+    test.expectEq(s.reads(), 0)?
+}
+
+test "a printed line cannot smuggle an escape sequence" {
+    let s = script(20, 1, fxInputs("q"), 1)
+    let app = App {
+        init: () => Step {
+            model: QuitModel { log: "" }
+            cmd: Cmd.Print("a\u{1b}[2Jb")
+        }
+        update: quitStep
+        view: quitView
+        subs: quitSubs
+    }
+    let _ = runWith(s.clone(), sty.Profile.NoColor, app)?
+    let w = array.join(&s.writes(), "")
+    test.expectEq(w.contains("\u{1b}[2J"), false)?
+    test.expectEq(w.contains("a [2Jb"), true)?
+}
+
+type OrderModel = {
+    log String
+}
+
+type OrderMsg =
+    | Mark(c: String)
+    | Leave
+
+pure fn orderInit() -> Step[OrderModel, OrderMsg] {
+    Step {
+        model: OrderModel { log: "" }
+        cmd: Cmd.Batch(Array.of[Cmd[OrderMsg]](Cmd.Spawn("true", Array.empty[String](), (s: Int?) => OrderMsg.Mark("S")), Cmd.Emit(OrderMsg.Mark("E"))))
+    }
+}
+
+pure fn orderStep(m: OrderModel, msg: OrderMsg) -> Step[OrderModel, OrderMsg] {
+    match msg {
+        Mark(c) -> still(OrderModel { log: m.log.concat(c) })
+        Leave -> Step {
+            model: m
+            cmd: Cmd.Quit
+        }
+    }
+}
+
+pure fn orderView(m: &OrderModel) -> Node[OrderMsg] {
+    Node.Text("log=${m.log}") |> onKeyName("q", OrderMsg.Leave)
+}
+
+pure fn orderSubs(m: &OrderModel) -> Sub[OrderMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+test "a batch runs Spawn before the Emit that follows it" {
+    let s = script(20, 1, fxInputs("q"), 1)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: orderInit
+        update: orderStep
+        view: orderView
+        subs: orderSubs
+    })?
+    test.expectEq(m.log, "SE")?
+    test.expectEq(s.execs().get(0) || "", "true")?
+}
+
+type LoopModel = {
+    n Int
+}
+
+type LoopMsg = | Again(text: String?)
+
+pure fn loopInit() -> Step[LoopModel, LoopMsg] {
+    Step {
+        model: LoopModel { n: 0 }
+        cmd: Cmd.Read("conf", (t: String?) => LoopMsg.Again(t))
+    }
+}
+
+pure fn loopStep(m: LoopModel, msg: LoopMsg) -> Step[LoopModel, LoopMsg] {
+    match msg {
+        Again(t) -> {
+            let _ = t
+            Step {
+                model: LoopModel { n: m.n + 1 }
+                cmd: Cmd.Read("conf", (t2: String?) => LoopMsg.Again(t2))
+            }
+        }
+    }
+}
+
+pure fn loopView(m: &LoopModel) -> Node[LoopMsg] {
+    Node.Text("n=${m.n}")
+}
+
+pure fn loopSubs(m: &LoopModel) -> Sub[LoopMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+test "a Read that answers with another Read stops at the budget" {
+    let s = script(20, 1, fxInputs(), 1)
+    s.withFile("conf", "x")
+    let out = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: loopInit
+        update: loopStep
+        view: loopView
+        subs: loopSubs
+    })
+    test.expectEq(out is Err(_), true)?
 }

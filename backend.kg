@@ -1,4 +1,3 @@
-import fs from std/fs
 import os from std/os
 import {Path} from std/path
 import time from std/time
@@ -6,12 +5,9 @@ import escape from github.com/kigumi-dev/exp/ansi
 import term from github.com/kigumi-dev/exp/term
 
 /// Everything the event loop needs from outside itself. `Live` drives a real
-/// terminal; a test supplies a scripted one, which is the only way to exercise
-/// the loop at all, since FFI does not run under the VM.
+/// terminal; a test supplies a scripted one.
 ///
-/// This is an interface rather than a record of closures because a record field
-/// cannot hold a closure that captures anything (`E413`), and `escaping` is not
-/// valid in a field type. Implementations keep their state in their own fields.
+/// Implementations keep their state in their own fields.
 pub interface Backend {
     /// The size of the box the app draws into, in cells. Failing is not fatal
     /// to a running loop: it keeps the size it last had.
@@ -23,8 +19,9 @@ pub interface Backend {
 
     fn write(self, s: String) -> Void!
 
-    /// Whether an interrupt has arrived since this was last asked. Asking
-    /// consumes it, so only the loop may call it, and only once a frame.
+    /// Whether an interrupt or terminate signal has arrived since this was last
+    /// asked. Asking consumes it, so only the loop may call it, and only once a
+    /// frame.
     fn interrupted(self) -> Bool
 
     /// Whether the size has changed since this was last asked. Consuming, like
@@ -41,11 +38,12 @@ pub interface Backend {
     /// Runs a program to completion and answers its exit status, for
     /// `Cmd.Spawn`. The implementation hands the terminal over first and takes
     /// it back afterwards, so the child sees a terminal in its usual state.
+    /// An interrupt delivered during the child is consumed; a terminate signal
+    /// stays pending for the loop.
     fn exec(self, program: String, args: Array[String]) -> Int!
 }
 
-/// The backend that drives a real terminal. The raw-mode handle stays with the
-/// caller; the size comes from the output descriptor, so this holds no borrow.
+/// A real-terminal backend around an `os.Host`.
 @impl(Backend)
 pub type Live = {
     host os.Host
@@ -60,48 +58,85 @@ pub fn live(host: os.Host) -> Live {
     }
 }
 
+/// The terminal's size, or COLUMNS/LINES from the environment, or 80x24 when
+/// the terminal reports zero or cannot be queried.
 pub fn Live.size(self) -> term.Size! {
-    term.sizeChecked()
+    match term.sizeChecked() {
+        Ok(s) -> Ok(s)
+        Err(_) -> Ok(envSize(self.host))
+    }
 }
 
+fn envSize(host: os.Host) -> term.Size {
+    let cols = parsedOr(host.env("COLUMNS"), 80)
+    let rows = parsedOr(host.env("LINES"), 24)
+    term.Size {
+        cols: cols
+        rows: rows
+    }
+}
+
+fn parsedOr(value: String?, fallback: Int) -> Int {
+    if value is Some(text) {
+        let parsed = text.parseInt() || fallback
+        if parsed > 0 {
+            return parsed
+        }
+    }
+    fallback
+}
+
+/// Reads whatever input is available, waiting up to `timeoutMs`.
 pub fn Live.read(self, timeoutMs: Int) -> Bytes! {
     term.read(self.host, timeoutMs)
 }
 
+/// Writes raw output to the terminal.
 pub fn Live.write(self, s: String) -> Void! {
     term.write(self.host, s)
 }
 
-/// Only a signal counts, never a keystroke: `term.open` puts the terminal in
-/// raw mode, which clears `ISIG`, so ctrl+c arrives as byte 0x03 and never
-/// raises SIGINT. An app that wants ctrl+c binds it like any other key.
+/// Whether an interrupt or terminate signal has arrived since this was last
+/// asked. Asking consumes it, so only the loop may call it, and only once a
+/// frame.
 pub fn Live.interrupted(self) -> Bool {
-    self.host.signals().pending(os.Signal.Interrupt)
+    let signals = self.host.signals()
+    let stopped = signals.pending(os.Signal.Interrupt)
+    let terminated = signals.pending(os.Signal.Terminate)
+    stopped || terminated
 }
 
+/// Whether the window size changed since this was last asked.
 pub fn Live.resized(self) -> Bool {
     self.host.signals().pending(os.Signal.WindowChange)
 }
 
+/// Milliseconds elapsed on a monotonic clock.
 pub fn Live.nowMs(self) -> i64 {
     self.origin.elapsed().asMillis()
 }
 
+/// Reads a whole file for `Cmd.Read`.
 pub fn Live.readFile(self, path: String) -> String! {
     self.host.files().read(Path.fromString(path)?)
 }
 
-/// Leaves the alt screen and raw mode, runs the program, then takes both back.
-/// A child that draws (an editor, a pager) needs the normal screen, and one
-/// that does not (a prompt, a compiler) needs line editing and its own ctrl+c,
-/// which raw mode has taken away.
+/// Leaves bracketed paste, the cursor and the alt screen, runs the program,
+/// then takes all three back. An interrupt delivered while the child owned the
+/// terminal is consumed instead of quitting the TUI when it returns; a
+/// terminate signal stays pending and ends the loop.
 ///
 /// The screen comes back blank, so the loop repaints from scratch afterwards.
 pub fn Live.exec(self, program: String, args: Array[String]) -> Int! {
-    term.write(self.host, escape.showCursor().concat(escape.exitAltScreen()))?
+    let signals = self.host.signals()
+    let _ = signals.pending(os.Signal.Interrupt)
+    let leave = escape.disableBracketedPaste().concat(escape.showCursor()).concat(escape.exitAltScreen())
+    term.write(self.host, leave)?
     term.cooked()?
     let status = self.host.processes().run(program, args)
+    let _ = signals.pending(os.Signal.Interrupt)
     term.raw()?
-    term.write(self.host, escape.enterAltScreen().concat(escape.hideCursor()))?
+    let enter = escape.enterAltScreen().concat(escape.hideCursor()).concat(escape.enableBracketedPaste())
+    term.write(self.host, enter)?
     status
 }

@@ -2,8 +2,7 @@ import alloc from std/alloc
 import term from github.com/kigumi-dev/exp/term
 
 /// State a scripted backend keeps between calls. It lives in a `Shared` cell
-/// because the backend is a record of closures and each one needs to reach the
-/// same state.
+/// because every `Backend` method needs to reach the same state.
 type Tape = {
     mut size term.Size
     mut inputs Array[Bytes]
@@ -13,6 +12,11 @@ type Tape = {
     mut stepMs i64
     mut workMs i64
     mut interruptAfter Int
+    mut terminateAfter Int
+    mut pendingInterrupt Bool
+    mut pendingTerminate Bool
+    mut signalOnExec Bool
+    mut terminateOnExec Bool
     mut resizeAfter Int
     mut pending term.Size
     mut reads Int
@@ -20,6 +24,8 @@ type Tape = {
     mut execs Array[String]
     mut status Int
     mut execFails Bool
+    mut sizeFails Bool
+    mut writeFails Bool
 }
 
 /// A file `readFile` can answer with.
@@ -38,9 +44,7 @@ fn Absent.message(self) -> String {
     "the script has no ${self.what}"
 }
 
-/// A scripted terminal. `Script` is itself the backend, so `runWith` takes it
-/// by value; `clone()` hands over a second handle and the methods on either
-/// one report what happened.
+/// The scripted terminal backend used by loop tests.
 @impl(Backend)
 pub type Script = {
     tape alloc.Shared[Tape]
@@ -66,6 +70,11 @@ pub fn script(cols: Int, rows: Int, inputs: Array[Bytes], stepMs: i64) -> Script
         stepMs: stepMs
         workMs: 0
         interruptAfter: -1
+        terminateAfter: -1
+        pendingInterrupt: false
+        pendingTerminate: false
+        signalOnExec: false
+        terminateOnExec: false
         resizeAfter: -1
         pending: term.Size {
             cols: cols
@@ -76,6 +85,8 @@ pub fn script(cols: Int, rows: Int, inputs: Array[Bytes], stepMs: i64) -> Script
         execs: Array.empty[String]()
         status: 0
         execFails: false
+        sizeFails: false
+        writeFails: false
     }) }
 }
 
@@ -92,6 +103,41 @@ pub fn Script.slowFrame(self, ms: i64) {
 pub fn Script.interruptAfter(self, after: Int) {
     self.tape.withMut((t: &mut Tape) => {
         t.interruptAfter = after
+    })
+}
+
+/// Raises a terminate (SIGTERM-like) once `after` reads have happened.
+pub fn Script.terminateAfter(self, after: Int) {
+    self.tape.withMut((t: &mut Tape) => {
+        t.terminateAfter = after
+    })
+}
+
+/// Delivers an interrupt while the next child program is running.
+pub fn Script.signalOnExec(self) {
+    self.tape.withMut((t: &mut Tape) => {
+        t.signalOnExec = true
+    })
+}
+
+/// Delivers a terminate signal while the next child program is running.
+pub fn Script.terminateOnExec(self) {
+    self.tape.withMut((t: &mut Tape) => {
+        t.terminateOnExec = true
+    })
+}
+
+/// Makes the next `size` call fail.
+pub fn Script.failSize(self) {
+    self.tape.withMut((t: &mut Tape) => {
+        t.sizeFails = true
+    })
+}
+
+/// Makes every write fail.
+pub fn Script.failWrite(self) {
+    self.tape.withMut((t: &mut Tape) => {
+        t.writeFails = true
     })
 }
 
@@ -122,12 +168,15 @@ pub fn Script.reads(self) -> Int {
     self.tape.with((t: &Tape) => t.reads)
 }
 
-/// Script itself is the backend. `runWith` takes it by value, so pass
-/// `clone()` when the test still needs this handle afterwards.
+/// Reports the scripted size, or fails when `failSize` was called.
 pub fn Script.size(self) -> term.Size! {
+    if self.tape.with((t: &Tape) => t.sizeFails) {
+        fail Absent { what: "size" }
+    }
     Ok(self.tape.with((t: &Tape) => t.size))
 }
 
+/// Returns the next scripted input chunk, or empty when the wait times out.
 pub fn Script.read(self, timeoutMs: Int) -> Bytes! {
     Ok(self.tape.withMut((t: &mut Tape) => {
         t.reads = t.reads + 1
@@ -150,16 +199,35 @@ pub fn Script.read(self, timeoutMs: Int) -> Bytes! {
     }))
 }
 
+/// Records one write, or fails when `failWrite` was called.
 pub fn Script.write(self, s: String) -> Void! {
+    if self.tape.with((t: &Tape) => t.writeFails) {
+        fail Absent { what: "write" }
+    }
     self.tape.withMut((t: &mut Tape) => {
         t.writes.push(s)
     })
 }
 
+/// Whether an interrupt or terminate is pending, consuming it.
 pub fn Script.interrupted(self) -> Bool {
-    self.tape.with((t: &Tape) => t.interruptAfter >= 0 && t.reads >= t.interruptAfter)
+    self.tape.withMut((t: &mut Tape) => {
+        let mut hit = t.pendingInterrupt || t.pendingTerminate
+        t.pendingInterrupt = false
+        t.pendingTerminate = false
+        if t.interruptAfter >= 0 && t.reads >= t.interruptAfter {
+            t.interruptAfter = -1
+            hit = true
+        }
+        if t.terminateAfter >= 0 && t.reads >= t.terminateAfter {
+            t.terminateAfter = -1
+            hit = true
+        }
+        hit
+    })
 }
 
+/// Reports the scripted resize once its read threshold is reached.
 pub fn Script.resized(self) -> Bool {
     self.tape.withMut(
         (t: &mut Tape) => {
@@ -177,6 +245,7 @@ pub fn Script.resized(self) -> Bool {
     )
 }
 
+/// Returns the scripted clock in milliseconds.
 pub fn Script.nowMs(self) -> i64 {
     self.tape.with((t: &Tape) => t.now)
 }
@@ -210,6 +279,7 @@ pub fn Script.execs(self) -> Array[String] {
     self.tape.with((t: &Tape) => t.execs.clone())
 }
 
+/// Answers a file registered with `withFile`, or fails when absent.
 pub fn Script.readFile(self, path: String) -> String! {
     let found = self.tape.with((t: &Tape) => {
         let mut hit: String? = None
@@ -226,6 +296,8 @@ pub fn Script.readFile(self, path: String) -> String! {
     fail Absent { what: "file ${path}" }
 }
 
+/// Runs a scripted program and answers its status, or fails when `failExec`
+/// was called. `signalOnExec` and `terminateOnExec` queue signals here.
 pub fn Script.exec(self, program: String, args: Array[String]) -> Int! {
     let mut line = program.concat("")
     for a in args {
@@ -233,9 +305,20 @@ pub fn Script.exec(self, program: String, args: Array[String]) -> Int! {
     }
     self.tape.withMut((t: &mut Tape) => {
         t.execs.push(line)
+        if t.signalOnExec {
+            t.pendingInterrupt = true
+        }
+        if t.terminateOnExec {
+            t.pendingTerminate = true
+        }
     })
     if self.tape.with((t: &Tape) => t.execFails) {
         fail Absent { what: "program ${program}" }
     }
+    self.tape.withMut((t: &mut Tape) => {
+        if t.signalOnExec {
+            t.pendingInterrupt = false
+        }
+    })
     Ok(self.tape.with((t: &Tape) => t.status))
 }

@@ -1,5 +1,6 @@
 import array from std/array
 import test from std/test
+import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 
 type Model = {
@@ -196,11 +197,10 @@ test "a resize clears the screen before repainting" {
     test.expectEq(w.contains("\u{1b}[2J"), true)?
 }
 
-test "the loop never writes when the box has no room" {
-    let s = script(0, 0, inputs(), 1)
-    s.interruptAfter(2)
+test "a zero-sized terminal falls back to 80x24" {
+    let s = script(0, 0, inputs("q"), 1)
     let _ = runWith(s.clone(), sty.Profile.NoColor, app(look, noSubs))?
-    test.expectEq(array.join(&s.writes(), ""), "")?
+    test.expectEq(array.join(&s.writes(), "").contains("k=0 t=0"), true)?
 }
 
 test "a bracketed paste reaches the app as one message" {
@@ -477,13 +477,11 @@ pure fn escView(m: &Model) -> Node[Msg] {
         |> onKeyName("q", Msg.Leave)
 }
 
-test "a lone escape arrives once the input goes quiet" {
-    // `decode` holds a trailing ESC back in case it begins a sequence, so the
-    // loop has to flush it when the read times out or Escape never arrives.
-    // The interrupt is a net: without the flush the held ESC also swallows the
-    // `q` as alt+q, and the loop would run forever instead of failing.
-    let s = script(40, 1, inputs("\u{1b}", "", "q"), 1)
-    s.interruptAfter(8)
+test "a lone escape arrives after the escape timeout" {
+    // A timeout of empty input is not itself a decision: the escape is held
+    // until the dedicated 25 ms window passes, then resolved as Escape.
+    let s = script(40, 1, inputs("\u{1b}"), 30)
+    s.interruptAfter(2)
     let last = runWith(s.clone(), sty.Profile.NoColor, app(escView, noSubs))?
     test.expectEq(last.keys, 1)?
 }
@@ -493,4 +491,384 @@ test "an escape that begins a sequence is not read as the escape key" {
     s.interruptAfter(8)
     let last = runWith(s.clone(), sty.Profile.NoColor, app(escView, noSubs))?
     test.expectEq(last.keys, 0)?
+}
+
+// ------------------------------------------------ ambiguous input timing
+type GapModel = {
+    log String
+    ticks Int
+}
+
+type GapMsg =
+    | GapKey(name: String)
+    | GapPaste(t: String)
+    | GapTick
+
+pure fn gapInit() -> Step[GapModel, GapMsg] {
+    still(GapModel {
+        log: ""
+        ticks: 0
+    })
+}
+
+pure fn gapStep(m: GapModel, msg: GapMsg) -> Step[GapModel, GapMsg] {
+    match msg {
+        GapKey(name) -> if name == "q" {
+            Step {
+                model: GapModel {
+                    ..m
+                    log: m.log.concat("[q]")
+                }
+                cmd: Cmd.Quit
+            }
+        } else {
+            still(GapModel {
+                ..m
+                log: m.log.concat("[${name}]")
+            })
+        }
+        GapPaste(t) -> still(GapModel {
+            ..m
+            log: m.log.concat("<paste:${t}>")
+        })
+        GapTick -> still(GapModel {
+            ..m
+            ticks: m.ticks + 1
+        })
+    }
+}
+
+pure fn gapView(m: &GapModel) -> Node[GapMsg] {
+    let _ = m
+    Node.Text("x")
+        |> onKey((k: key.Key) => Some(GapMsg.GapKey(k.name())))
+        |> onPaste((t: String) => Some(GapMsg.GapPaste(t)))
+}
+
+pure fn gapSubs(m: &GapModel) -> Sub[GapMsg] {
+    let _ = m
+    Sub.Every(10, () => GapMsg.GapTick)
+}
+
+test "an empty read between paste chunks does not split the paste" {
+    let s = script(20, 2, inputs("\u{1b}[200~abc", "", "def\nghi\u{1b}[201~", "q"), 1)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: gapInit
+        update: gapStep
+        view: gapView
+        subs: gapSubs
+    })?
+    test.expectEq(m.log, "<paste:abcdef\nghi>[q]")?
+}
+
+test "an empty read inside an escape sequence waits for the rest" {
+    let s = script(20, 2, inputs("\u{1b}[", "", "A", "q"), 1)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: gapInit
+        update: gapStep
+        view: gapView
+        subs: gapSubs
+    })?
+    test.expectEq(m.log, "[up][q]")?
+}
+
+test "a split utf8 byte is dropped without eating the next key" {
+    let mut chunks = Array.empty[Bytes]()
+    chunks.push(Bytes.fromArray(&Array.of[u8](0xe4)))
+    chunks.push("q".toBytes())
+    let s = script(20, 2, chunks, 1)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: gapInit
+        update: gapStep
+        view: gapView
+        subs: gapSubs
+    })?
+    test.expectEq(m.log, "[q]")?
+}
+
+// ------------------------------------------------------ overflow and time
+type HugeModel = {
+    n Int
+}
+
+type HugeMsg =
+    | Fire
+    | Go
+    | Tick
+
+pure fn hugeInit() -> Step[HugeModel, HugeMsg] {
+    still(HugeModel { n: 0 })
+}
+
+pure fn hugeStep(m: HugeModel, msg: HugeMsg) -> Step[HugeModel, HugeMsg] {
+    match msg {
+        Fire -> still(HugeModel { n: m.n + 1 })
+        Go -> Step {
+            model: m
+            cmd: Cmd.After(9223372036854775807, () => HugeMsg.Fire)
+        }
+        Tick -> still(HugeModel { n: m.n + 100 })
+    }
+}
+
+pure fn hugeView(m: &HugeModel) -> Node[HugeMsg] {
+    Node.Text("${m.n}") |> onKeyName("g", HugeMsg.Go)
+}
+
+pure fn hugeSubs(m: &HugeModel) -> Sub[HugeMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+test "a huge After deadline saturates instead of panicking" {
+    let s = script(20, 2, inputs("g"), 5)
+    s.interruptAfter(8)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: hugeInit
+        update: hugeStep
+        view: hugeView
+        subs: hugeSubs
+    })?
+    test.expectEq(m.n, 0)?
+}
+
+pure fn hugeEverySubs(m: &HugeModel) -> Sub[HugeMsg] {
+    let _ = m
+    Sub.Every(9223372036854775807, () => HugeMsg.Tick)
+}
+
+test "a huge Every deadline saturates instead of panicking" {
+    let s = script(20, 2, Array.empty[Bytes](), 1)
+    s.interruptAfter(5)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: hugeInit
+        update: hugeStep
+        view: hugeView
+        subs: hugeEverySubs
+    })?
+    test.expectEq(m.n, 0)?
+}
+
+// -------------------------------------------------------- signal and spawn
+type HookModel = {
+    log String
+}
+
+type HookMsg =
+    | HookRan(status: Int?)
+    | HookLeave
+
+pure fn hookInit() -> Step[HookModel, HookMsg] {
+    Step {
+        model: HookModel { log: "" }
+        cmd: Cmd.Spawn("true", Array.empty[String](), (s: Int?) => HookMsg.HookRan(s))
+    }
+}
+
+pure fn hookStep(m: HookModel, msg: HookMsg) -> Step[HookModel, HookMsg] {
+    match msg {
+        HookRan(s) -> {
+            let _ = s
+            still(HookModel { log: "ran" })
+        }
+        HookLeave -> Step {
+            model: m
+            cmd: Cmd.Quit
+        }
+    }
+}
+
+pure fn hookView(m: &HookModel) -> Node[HookMsg] {
+    Node.Text(m.log) |> onKeyName("q", HookMsg.HookLeave)
+}
+
+pure fn hookSubs(m: &HookModel) -> Sub[HookMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+test "an interrupt delivered during Spawn does not quit the TUI afterwards" {
+    let s = script(20, 1, inputs("q"), 1)
+    s.signalOnExec()
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: hookInit
+        update: hookStep
+        view: hookView
+        subs: hookSubs
+    })?
+    test.expectEq(m.log, "ran")?
+    test.expectEq(s.reads() >= 1, true)?
+    test.expectEq(s.execs().get(0) || "", "true")?
+}
+
+test "a terminate signal ends the loop like an interrupt" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    s.terminateAfter(2)
+    let m = runWith(s.clone(), sty.Profile.NoColor, app(look, noSubs))?
+    test.expectEq(s.reads(), 2)?
+    test.expectEq(m.keys, 0)?
+}
+
+test "Script.interrupted consumes a signal once" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    s.interruptAfter(0)
+    test.expectEq(s.interrupted(), true)?
+    test.expectEq(s.interrupted(), false)?
+}
+
+test "a size read failure falls back, while a write failure reaches the loop" {
+    let a = script(20, 1, inputs("q"), 1)
+    a.failSize()
+    test.expectEq(runWith(a.clone(), sty.Profile.NoColor, app(look, noSubs)) is Ok(_), true)?
+    let b = script(20, 1, inputs("q"), 1)
+    b.failWrite()
+    test.expectEq(runWith(b.clone(), sty.Profile.NoColor, app(look, noSubs)) is Err(_), true)?
+}
+
+// ------------------------------------------------------------ initial step
+type MoveModel = {
+    items Array[String]
+}
+
+type MoveMsg = | MoveLeave
+
+pure fn moveInit() -> Step[MoveModel, MoveMsg] {
+    still(MoveModel { items: Array.empty[String]() })
+}
+
+pure fn moveStep(m: MoveModel, msg: MoveMsg) -> Step[MoveModel, MoveMsg] {
+    match msg {
+        MoveLeave -> Step {
+            model: m
+            cmd: Cmd.Quit
+        }
+    }
+}
+
+pure fn moveView(m: &MoveModel) -> Node[MoveMsg] {
+    Node.Text("n=${m.items.len()}") |> onKeyName("q", MoveMsg.MoveLeave)
+}
+
+pure fn moveSubs(m: &MoveModel) -> Sub[MoveMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+test "runWithStep takes a move-only initial model instead of calling init" {
+    let s = script(10, 1, inputs("q"), 1)
+    let start: Step[MoveModel, MoveMsg] = Step {
+        model: MoveModel { items: Array.of[String]("a", "b") }
+        cmd: Cmd.NoCmd
+    }
+    let m = runWithStep(s.clone(), sty.Profile.NoColor, App {
+        init: moveInit
+        update: moveStep
+        view: moveView
+        subs: moveSubs
+    }, start)?
+    test.expectEq(m.items.len(), 2)?
+}
+
+pure fn zeroSubs(m: &GapModel) -> Sub[GapMsg] {
+    let _ = m
+    Sub.Every(0, () => GapMsg.GapTick)
+}
+
+test "Every(0) is treated as a one millisecond ticker" {
+    let s = script(20, 2, Array.empty[Bytes](), 1)
+    s.interruptAfter(5)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: gapInit
+        update: gapStep
+        view: gapView
+        subs: zeroSubs
+    })?
+    test.expectEq(m.ticks > 0, true)?
+}
+
+type DropModel = {
+    stopped Bool
+    late Int
+}
+
+type DropMsg =
+    | StopLater
+    | LateTick
+
+pure fn dropInit() -> Step[DropModel, DropMsg] {
+    still(DropModel {
+        stopped: false
+        late: 0
+    })
+}
+
+pure fn dropStep(m: DropModel, msg: DropMsg) -> Step[DropModel, DropMsg] {
+    match msg {
+        StopLater -> still(DropModel {
+            ..m
+            stopped: true
+        })
+        LateTick -> still(DropModel {
+            ..m
+            late: if m.stopped {
+                m.late + 1
+            } else {
+                m.late
+            }
+        })
+    }
+}
+
+pure fn dropView(m: &DropModel) -> Node[DropMsg] {
+    let _ = m
+    Node.Text("x")
+}
+
+pure fn dropSubs(m: &DropModel) -> Sub[DropMsg] {
+    if m.stopped {
+        return Sub.NoSub
+    }
+    Sub.Subs(Array.of[Sub[DropMsg]](Sub.Every(10, () => DropMsg.StopLater), Sub.Every(10, () => DropMsg.LateTick)))
+}
+
+test "a subscription dropped by an earlier timer does not fire in the same frame" {
+    let s = script(20, 1, Array.empty[Bytes](), 10)
+    s.interruptAfter(4)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: dropInit
+        update: dropStep
+        view: dropView
+        subs: dropSubs
+    })?
+    test.expectEq(m.late, 0)?
+}
+
+test "an unterminated paste yields to the next key after idle quiet" {
+    let s = script(20, 1, inputs("\u{1b}[200~abc", "", "q"), 1)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: gapInit
+        update: gapStep
+        view: gapView
+        subs: noGapSubs
+    })?
+    test.expectEq(m.log, "<paste:abc>[q]")?
+}
+
+test "a terminate delivered during Spawn ends the loop after the child" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    s.terminateOnExec()
+    s.interruptAfter(5)
+    let m = runWith(s.clone(), sty.Profile.NoColor, App {
+        init: hookInit
+        update: hookStep
+        view: hookView
+        subs: hookSubs
+    })?
+    test.expectEq(m.log, "ran")?
+    test.expectEq(s.reads() <= 1, true)?
+}
+
+pure fn noGapSubs(m: &GapModel) -> Sub[GapMsg] {
+    let _ = m
+    Sub.NoSub
 }
