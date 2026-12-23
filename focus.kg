@@ -19,46 +19,69 @@ pub pure fn wrap(at: Int, n: Int, delta: Int) -> Int {
 /// `Inert` subtree offers no stops at all, which is what makes a modal a
 /// focus trap.
 pure fn stops[M](n: &Node[M]) -> Array[Bool] {
+    stopsAt(n, 80, 24)
+}
+
+pure fn stopsAt[M](n: &Node[M], cols: Int, rows: Int) -> Array[Bool] {
     match n {
         Text(s) -> Array.empty[Bool]()
-        Column(kids) -> stopsAll(kids)
-        Row(kids) -> stopsAll(kids)
-        Fixed(cells, kid) -> stopsKid(kid)
-        Flex(weight, kid) -> stopsKid(kid)
-        Styled(st, kid) -> stopsKid(kid)
-        Bordered(b, edge, kid) -> stopsKid(kid)
-        OnKey(h, kid) -> stopsKid(kid)
-        OnPaste(h, kid) -> stopsKid(kid)
-        Reserve(names, kid) -> stopsKid(kid)
-        Cursor(dx, dy, kid) -> stopsKid(kid)
+        Ansi(s) -> Array.empty[Bool]()
+        Column(kids) -> stopsKids(kids, cols, rows, true)
+        Row(kids) -> stopsKids(kids, cols, rows, false)
+        Fixed(cells, kid) -> stopsKid(kid, cols, rows)
+        Flex(weight, kid) -> stopsKid(kid, cols, rows)
+        Styled(st, kid) -> stopsKid(kid, cols, rows)
+        Bordered(b, edge, kid) -> {
+            let slot = inner(cols, rows)
+            stopsKid(kid, slot.cols, slot.rows)
+        }
+        OnKey(h, kid) -> stopsKid(kid, cols, rows)
+        OnPaste(h, kid) -> stopsKid(kid, cols, rows)
+        Reserve(names, kid) -> stopsKid(kid, cols, rows)
+        Cursor(dx, dy, kid) -> stopsKid(kid, cols, rows)
         Focus(on, kid) -> Array.of(on)
         Inert(kid) -> Array.empty[Bool]()
+        Sized(build) -> {
+            let child = build(cols, rows)
+            stopsAt(&child, cols, rows)
+        }
     }
 }
 
-pure fn stopsKid[M](kid: &alloc.Box[Node[M]]) -> Array[Bool] {
-    kid.with((n: &Node[M]) => stops(n))
+pure fn stopsKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int) -> Array[Bool] {
+    kid.with((n: &Node[M]) => stopsAt(n, cols, rows))
 }
 
-pure fn stopsAll[M](kids: &Array[Node[M]]) -> Array[Bool] {
+pure fn stopsKids[M](kids: &Array[Node[M]], cols: Int, rows: Int, vertical: Bool) -> Array[Bool] {
+    let shares = if vertical {
+        sharesAlong(kids, rows, Axis.Vertical)
+    } else {
+        sharesAlong(kids, cols, Axis.Horizontal)
+    }
     let mut out = Array.empty[Bool]()
-    for kid in kids {
-        out.appendAll(stops(kid))
+    let mut i: usize = 0
+    for i < kids.len() {
+        let take = shares.get(i) || 0
+        if take > 0 {
+            let cw = if vertical {
+                cols
+            } else {
+                take
+            }
+            let ch = if vertical {
+                take
+            } else {
+                rows
+            }
+            let part = kids.with(i, (kid: &Node[M]) => stopsAt(kid, cw, ch)) || Array.empty[Bool]()
+            out.appendAll(part)
+        }
+        i = i + 1
     }
     out
 }
 
-/// How many stops the view offers. The count comes from the view, so adding a
-/// field to the form cannot leave the ring one short.
-pub pure fn focusCount[M](n: &Node[M]) -> Int {
-    stops(n).len().toInt() || 0
-}
-
-/// Which stop holds focus, in view order, or None when no stop in the view is
-/// on -- because nothing is focused, or because the model points at a stop the
-/// view no longer offers. Two stops on is the app's bug; the first wins.
-pub pure fn focusAt[M](n: &Node[M]) -> Int? {
-    let ring = stops(n)
+pure fn ringAt(ring: &Array[Bool]) -> Int? {
     for i in 0..ring.len() {
         if ring.get(i) is Some(true) {
             return Some(i.toInt() || 0)
@@ -67,38 +90,71 @@ pub pure fn focusAt[M](n: &Node[M]) -> Int? {
     None
 }
 
+pure fn ringStep(ring: &Array[Bool], delta: Int) -> Int {
+    let count = ring.len().toInt() || 0
+    if count <= 0 {
+        return 0
+    }
+    if ringAt(ring) is Some(at) {
+        return wrap(at, count, delta)
+    }
+    if delta < 0 {
+        count - 1
+    } else {
+        0
+    }
+}
+
+/// How many stops the view offers. The count comes from the view, so adding a
+/// field to the form cannot leave the ring one short.
+pub pure fn focusCount[M](n: &Node[M]) -> Int {
+    stops(n).len().toInt() || 0
+}
+
+/// `focusCount` for a view containing `sized` nodes, laid out in `cols` x
+/// `rows` cells.
+pub pure fn focusCountSized[M](n: &Node[M], cols: Int, rows: Int) -> Int {
+    stopsAt(n, cols, rows).len().toInt() || 0
+}
+
+/// Which stop holds focus, in view order, or None when no stop in the view is
+/// on -- because nothing is focused, or because the model points at a stop the
+/// view no longer offers. Two stops on is the app's bug; the first wins.
+pub pure fn focusAt[M](n: &Node[M]) -> Int? {
+    ringAt(&stops(n))
+}
+
+/// `focusAt` for a view containing `sized` nodes in a `cols` x `rows` box.
+pub pure fn focusAtSized[M](n: &Node[M], cols: Int, rows: Int) -> Int? {
+    ringAt(&stopsAt(n, cols, rows))
+}
+
 /// Where focus lands `delta` stops on, wrapping at both ends. Nothing on in
 /// the view means entering the ring from the edge `delta` came from, so a
 /// stale index recovers on the next Tab instead of trapping focus. An empty
 /// ring answers 0.
 pub pure fn focusStep[M](n: &Node[M], delta: Int) -> Int {
-    let ring = stops(n)
-    let count = ring.len().toInt() || 0
-    if count <= 0 {
-        return 0
-    }
-    let mut at = -1
-    for i in 0..ring.len() {
-        if ring.get(i) is Some(true) {
-            at = i.toInt() || 0
-            break
-        }
-    }
-    if at < 0 {
-        return if delta < 0 {
-            count - 1
-        } else {
-            0
-        }
-    }
-    wrap(at, count, delta)
+    ringStep(&stops(n), delta)
+}
+
+/// `focusStep` for a view containing `sized` nodes in a `cols` x `rows` box.
+pub pure fn focusStepSized[M](n: &Node[M], cols: Int, rows: Int, delta: Int) -> Int {
+    ringStep(&stopsAt(n, cols, rows), delta)
 }
 
 /// `at` if the view still offers a stop there, and the nearest one it does
 /// offer otherwise. For a list that shrank under focus: call it where the
 /// model shrank, so focus moves at once instead of on the next Tab.
 pub pure fn focusClamp[M](n: &Node[M], at: Int) -> Int {
-    let count = focusCount(n)
+    clampToCount(focusCount(n), at)
+}
+
+/// `focusClamp` for a view containing `sized` nodes in a `cols` x `rows` box.
+pub pure fn focusClampSized[M](n: &Node[M], cols: Int, rows: Int, at: Int) -> Int {
+    clampToCount(focusCountSized(n, cols, rows), at)
+}
+
+pure fn clampToCount(count: Int, at: Int) -> Int {
     if count <= 0 {
         return 0
     }

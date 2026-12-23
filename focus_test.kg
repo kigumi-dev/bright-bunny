@@ -598,3 +598,44 @@ test "a target the view does not offer declines focus by construction" {
     test.expectEq(fmlWhich(&skipView(1), key.plain(key.Code.Rune('z'))), 2)?
     test.expectEq(render(&skipView(0), 5, 3, sty.Profile.NoColor).get(1) || "", "off  ")?
 }
+
+test "the focused subtree gets a key before an unfocused sibling" {
+    let typed: Node[FormMsg] = (Node.Text("field") |> onKey((k: key.Key) => Some(FormMsg.Edit(1, FldMsg.Chop)))) |> focus(true)
+    let n: Node[FormMsg] = column(Array.of[Node[FormMsg]](Node.Text("header") |> onKeyName("q", FormMsg.Bail), typed))
+    test.expectEq(fmlWhich(&n, key.plain(key.Code.Rune('q'))), 1)?
+}
+
+test "dispatchAt gives a sized subtree the real box" {
+    let n: Node[FormMsg] = sized((cols: Int, rows: Int) => Node.Text("${cols}x${rows}") |> onKeyName("q", FormMsg.Bail))
+    test.expectEq(dispatchAt(&n, key.plain(key.Code.Rune('q')), 12, 3) is Some(FormMsg.Bail), true)?
+}
+
+pure fn sizedRow(c: Int, r: Int) -> Node[Int] {
+    let _ = r
+    row(Array.of[Node[Int]](fixed(Node.Text("left"), 10), flex(sized((cols: Int, rows: Int) => Node.Text("x") |> onKey((k: key.Key) => Some(cols))), 1)))
+}
+
+test "dispatchAt builds a Sized node with its own box" {
+    let n = sizedRow(0, 0)
+    let k = key.Key {
+        code: key.Code.Rune('z')
+        ctrl: false
+        alt: false
+        shift: false
+    }
+    test.expectEq(dispatchAt(&n, k, 80, 24) || -1, 70)?
+}
+
+test "focus traversal gives a Sized node the same box" {
+    let n: Node[FormMsg] = row(Array.of[Node[FormMsg]](fixed(Node.Text("left"), 10), flex(sized((cols: Int, rows: Int) => {
+        let _ = rows
+        if cols == 90 {
+            focus(Node.Text("x"), true)
+        } else {
+            Node.Text("x")
+        }
+    }), 1)))
+    test.expectEq(focusCountSized(&n, 100, 24), 1)?
+    test.expectEq(focusAtSized(&n, 100, 24) is Some(0), true)?
+    test.expectEq(focusCountSized(&n, 80, 24), 0)?
+}

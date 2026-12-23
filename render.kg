@@ -16,20 +16,24 @@ pub pure fn render[M](n: &Node[M], cols: Int, rows: Int, p: sty.Profile) -> Arra
 
 pure fn draw[M](n: &Node[M], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
     match n {
-        Text(s) -> textLines(s, cols)
+        Text(s) -> textLines(s, cols, rows)
+        Ansi(s) -> ansiLines(s, cols, rows)
         Column(kids) -> drawColumn(kids, cols, rows, p)
         Row(kids) -> drawRow(kids, cols, rows, p)
         Fixed(cells, kid) -> drawOnly(kid, cols, rows, p)
         Flex(weight, kid) -> drawOnly(kid, cols, rows, p)
-        Styled(st, kid) -> paintAll(renderOnly(kid, cols, rows, p), st, p)
+        Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, p), cols, rows), st, p)
         Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, p)
         OnKey(h, kid) -> drawOnly(kid, cols, rows, p)
         OnPaste(h, kid) -> drawOnly(kid, cols, rows, p)
-        // Routing is not drawing: a gated subtree draws like an open one.
         Focus(on, kid) -> drawOnly(kid, cols, rows, p)
         Inert(kid) -> drawOnly(kid, cols, rows, p)
         Reserve(names, kid) -> drawOnly(kid, cols, rows, p)
         Cursor(dx, dy, kid) -> drawOnly(kid, cols, rows, p)
+        Sized(build) -> {
+            let child = build(cols, rows)
+            draw(&child, cols, rows, p)
+        }
     }
 }
 
@@ -37,34 +41,58 @@ pure fn drawOnly[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int, p: sty.Profi
     kid.with((n: &Node[M]) => draw(n, cols, rows, p))
 }
 
-pure fn renderOnly[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
-    kid.with((n: &Node[M]) => render(n, cols, rows, p))
-}
-
-/// Applies the style to each already-fitted line. Per line rather than once
-/// around the block, so a style survives the renderer writing only the rows
-/// that changed.
+/// Applies the style to each line. Plain lines skip the reasserting parser;
+/// styled content still goes through `Style.render`.
 pure fn paintAll(lines: Array[String], st: sty.Style, p: sty.Profile) -> Array[String] {
     if st.isPlain() {
         return lines
     }
-    lines.map((l) => st.render(p, l))
+    let open = st.open(p)
+    if open == "" {
+        return lines
+    }
+    let close = st.close(p)
+    let mut out = Array.empty[String]()
+    for l in lines {
+        if l.contains("\u{1b}") {
+            out.push(st.render(p, &l))
+        } else {
+            out.push(open.concat(l).concat(close))
+        }
+    }
+    out
 }
 
 pure fn drawBorder[M](b: &sty.Border, edge: &sty.Style, kid: &alloc.Box[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
     let slot = inner(cols, rows)
     if !slot.framed {
-        // No room for the frame; draw the child alone rather than nothing.
-        return renderOnly(kid, cols, rows, p)
+        return drawOnly(kid, cols, rows, p)
     }
-    let box = renderOnly(kid, slot.cols, slot.rows, p)
-    sty.frame(b, p, edge, &box, slot.cols)
+    let body = box(drawOnly(kid, slot.cols, slot.rows, p), slot.cols, slot.rows)
+    frameBlock(b, p, edge, &body, slot.cols)
 }
 
-/// What a border leaves for its child: whether there was room to draw a frame
-/// at all, where the child's box starts, and how big it is. `drawBorder` and
-/// `spotIn` have to agree about this or the cursor lands off the picture while
-/// every rendering test still passes, so the rule is written once.
+pure fn frameBlock(b: &sty.Border, p: sty.Profile, edge: &sty.Style, lines: &Array[String], innerCols: Int) -> Array[String] {
+    let mut out = Array.empty[String]()
+    let bar = b.horizontal.repeat(innerCols.toUsize() || 0)
+    out.push(edge.render(p, &b.topLeft.concat(bar).concat(b.topRight)))
+    let left = edge.render(p, &b.vertical)
+    let right = edge.render(p, &b.vertical)
+    let mut i: usize = 0
+    for i < lines.len() {
+        let body = lines.get(i) || ""
+        let sealed = if body.contains("\u{1b}") {
+            body.concat("\u{1b}[0m")
+        } else {
+            body
+        }
+        out.push(left.concat(sealed).concat(right))
+        i = i + 1
+    }
+    out.push(edge.render(p, &b.bottomLeft.concat(bar).concat(b.bottomRight)))
+    out
+}
+
 type Inner = {
     framed Bool
     dx Int
@@ -92,37 +120,176 @@ pure fn inner(cols: Int, rows: Int) -> Inner {
     }
 }
 
-pure fn textLines(s: &String, cols: Int) -> Array[String] {
-    s.split("\n").map((line: &String) => fit.padRight(&tame(line), cols))
+pure fn textLines(s: &String, cols: Int, rows: Int) -> Array[String] {
+    let mut out = Array.empty[String]()
+    let n = s.len()
+    let mut start: usize = 0
+    let mut at: usize = 0
+    let mut line: Int = 0
+    for line < rows {
+        let mut end = n
+        let mut found = false
+        for at < n {
+            if s[at] == 0x0a {
+                end = at
+                found = true
+                at = at + 1
+                break
+            }
+            at = at + 1
+        }
+        let piece = s.sliceBytes(start, end) || ""
+        out.push(fit.padRight(&tame(&piece), cols))
+        line = line + 1
+        if !found {
+            break
+        }
+        start = end + 1
+    }
+    out
 }
 
-/// Replaces the control characters that move the cursor on their own with a
-/// space, so a line is as wide as it measures. A tab, carriage return or
-/// backspace counts as no cells but the terminal acts on it, which leaves the
-/// row short and shifts every column to its right.
-///
-/// `ESC` survives: an SGR run is how a style reaches the screen, and the width
-/// measurement already skips it.
+pure fn ansiLines(s: &String, cols: Int, rows: Int) -> Array[String] {
+    let mut out = Array.empty[String]()
+    let n = s.len()
+    let mut start: usize = 0
+    let mut at: usize = 0
+    let mut line: Int = 0
+    for line < rows {
+        let mut end = n
+        let mut found = false
+        for at < n {
+            if s[at] == 0x0a {
+                end = at
+                found = true
+                at = at + 1
+                break
+            }
+            at = at + 1
+        }
+        let piece = s.sliceBytes(start, end) || ""
+        let clean = cleanAnsi(&piece)
+        let sealed = if clean.contains("\u{1b}") && !clean.endsWith("\u{1b}[0m") && !clean.endsWith("\u{1b}[m") {
+            clean.concat("\u{1b}[0m")
+        } else {
+            clean
+        }
+        out.push(fit.padRight(&sealed, cols))
+        line = line + 1
+        if !found {
+            break
+        }
+        start = end + 1
+    }
+    out
+}
+
+/// Replaces every control character with a space so nothing in text can drive
+/// the terminal. Escapes belong in `Ansi` or `Styled` nodes.
 pure fn tame(s: &String) -> String {
     let mut out = text.StringBuilder.new()
     for c in s.chars() {
         let n = c.toInt()
-        if n == 0x1b || !(n < 0x20 || n == 0x7f || (n >= 0x80 && n <= 0x9f)) {
-            out.push(text.fromChar(c))
-        } else {
+        if n < 0x20 || n == 0x7f || (n >= 0x80 && n <= 0x9f) {
             out.push(" ")
+        } else {
+            out.push(text.fromChar(c))
         }
     }
-    out.freeze() || s.concat("")
+    out.freeze() || ""
 }
 
-/// Pads or clips a block to exactly cols x rows.
+/// Keeps printable text and SGR sequences, dropping all other controls and
+/// escape sequences. This is the only path that lets escapes survive rendering.
+pure fn cleanAnsi(s: &String) -> String {
+    let cs = s.chars()
+    let n = cs.len()
+    let mut out = text.StringBuilder.new()
+    let mut i: usize = 0
+    for i < n {
+        let c = cs.get(i) || ' '
+        let p = c.toInt()
+        let mut next = i + 1
+        if p == 0x1b {
+            if i + 1 < n && (cs.get(i + 1) || ' ').toInt() == 0x5b {
+                let mut j = i + 2
+                let mut ok = true
+                for j < n {
+                    let q = (cs.get(j) || ' ').toInt()
+                    if (q >= 0x30 && q <= 0x39) || q == 0x3b || q == 0x3a {
+                        j = j + 1
+                    } else {
+                        break
+                    }
+                }
+                if j < n && (cs.get(j) || ' ').toInt() == 0x6d {
+                    let mut k = i
+                    for k <= j {
+                        out.push(text.fromChar(cs.get(k) || ' '))
+                        k = k + 1
+                    }
+                    next = j + 1
+                } else {
+                    let mut k = i + 2
+                    let mut done = false
+                    for k < n {
+                        let q = (cs.get(k) || ' ').toInt()
+                        k = k + 1
+                        if q >= 0x40 && q <= 0x7e {
+                            done = true
+                            break
+                        }
+                    }
+                    next = if done {
+                        k
+                    } else {
+                        i + 1
+                    }
+                }
+            } else if i + 1 < n {
+                let nxt = (cs.get(i + 1) || ' ').toInt()
+                if nxt == 0x5d || nxt == 0x50 || nxt == 0x58 || nxt == 0x5e || nxt == 0x5f {
+                    let mut k = i + 2
+                    let mut done = false
+                    for k < n {
+                        let q = (cs.get(k) || ' ').toInt()
+                        if q == 0x07 {
+                            k = k + 1
+                            done = true
+                            break
+                        }
+                        if q == 0x1b && k + 1 < n && (cs.get(k + 1) || ' ').toInt() == 0x5c {
+                            k = k + 2
+                            done = true
+                            break
+                        }
+                        k = k + 1
+                    }
+                    next = if done {
+                        k
+                    } else {
+                        i + 1
+                    }
+                }
+            }
+        } else if p < 0x20 || p == 0x7f || (p >= 0x80 && p <= 0x9f) {
+            out.push(" ")
+        } else {
+            out.push(text.fromChar(c))
+        }
+        i = next
+    }
+    out.freeze() || ""
+}
+
+/// Pads a block with blank rows to exactly `rows` lines. Every line a `draw`
+/// produces already has width `cols`, so this only adds missing rows.
 pure fn box(lines: Array[String], cols: Int, rows: Int) -> Array[String] {
     let mut out = Array.empty[String]()
     let want = rows.toUsize() || 0
     for i in 0..want {
         if lines.get(i) is Some(l) {
-            out.push(fit.padRight(&l, cols))
+            out.push(l)
         } else {
             out.push(" ".repeat(cols.toUsize() || 0))
         }
@@ -130,61 +297,85 @@ pure fn box(lines: Array[String], cols: Int, rows: Int) -> Array[String] {
     out
 }
 
-/// How much of the main axis each child gets.
-///
-/// Fixed children are clamped to what is left, so a child asking for more rows
-/// than the box has cannot make the renderer lay out rows that do not exist.
-/// The remainder of the weighted division goes to the largest fractional
-/// parts, earliest first; handing it all to one child starves every other
-/// child when the axis is smaller than the child count.
+type Axis =
+    | Vertical
+    | Horizontal
+
+/// How much of the main axis each child gets. Auto children take their
+/// content size; only explicit `Flex` children grow into the remainder.
 pure fn shares[M](kids: &Array[Node[M]], total: Int) -> Array[Int] {
+    sharesAlong(kids, total, Axis.Vertical)
+}
+
+pure fn sharesAlong[M](kids: &Array[Node[M]], total: Int, axis: Axis) -> Array[Int] {
+    let n = kids.len()
     let mut out = Array.empty[Int]()
-    let mut weightSum = 0
-    let mut left = math.max(0, total)
-    for i in 0..kids.len() {
-        let got = match sizingAt(kids, i) {
-            FixedAt(c) -> math.min(math.max(0, c), left)
-            Weighted(w) -> {
-                weightSum = weightSum + math.max(0, w)
-                0
-            }
-            Auto -> {
-                weightSum = weightSum + 1
-                0
-            }
-        }
-        left = left - got
-        out.push(got)
+    for i in 0..n {
+        out.push(0)
     }
-    if weightSum <= 0 || left <= 0 {
+    let mut left = math.max(0, total)
+    for i in 0..n {
+        if sizingAt(kids, i) is FixedAt(c) {
+            let got = math.min(math.max(0, c), left)
+            let _ = out.withMut(i, (x: &mut Int) => {
+                *x = got
+            })
+            left = left - got
+        }
+    }
+    for i in 0..n {
+        if sizingAt(kids, i) is Auto {
+            let want = math.max(0, outerSizeAt(kids, i, axis))
+            let got = math.min(want, left)
+            let _ = out.withMut(i, (x: &mut Int) => {
+                *x = got
+            })
+            left = left - got
+        }
+    }
+    if left <= 0 {
         return out
     }
-    let spare = left
-    let mut extra = spare
-    let mut rest = Array.empty[Int]()
-    for i in 0..kids.len() {
+    let mut weightSum: i128 = 0
+    for i in 0..n {
+        let w = weightAt(kids, i)
+        if w > 0 {
+            weightSum = weightSum + w.toI128()
+        }
+    }
+    if weightSum <= 0 {
+        return out
+    }
+    let spare = left.toI128()
+    let mut extra: i128 = spare
+    let mut rest = Array.empty[i128]()
+    for i in 0..n {
         let w = weightAt(kids, i)
         if w <= 0 {
             rest.push(-1)
         } else {
-            let exact = spare * w
+            let exact = spare * w.toI128()
             let got = exact / weightSum
+            let gotInt = got.toInt() || 0
             let _ = out.withMut(i, (x: &mut Int) => {
-                *x = got
+                *x = gotInt
             })
             extra = extra - got
             rest.push(exact % weightSum)
         }
     }
-    for n in 0..extra {
+    let count = extra.toInt() || 0
+    let mut n2: i64 = 0
+    for n2 < count {
         if biggest(&rest) is Some(at) {
             let _ = out.withMut(at, (x: &mut Int) => {
                 *x = *x + 1
             })
-            let _ = rest.withMut(at, (x: &mut Int) => {
+            let _ = rest.withMut(at, (x: &mut i128) => {
                 *x = -1
             })
         }
+        n2 = n2 + 1
     }
     out
 }
@@ -193,19 +384,16 @@ pure fn sizingAt[M](kids: &Array[Node[M]], i: usize) -> Sizing {
     kids.with(i, (n: &Node[M]) => sizing(n)) || Sizing.Auto
 }
 
-/// The child's weight along the axis, or 0 when it is not flexible.
 pure fn weightAt[M](kids: &Array[Node[M]], i: usize) -> Int {
     match sizingAt(kids, i) {
         FixedAt(c) -> 0
         Weighted(w) -> math.max(0, w)
-        Auto -> 1
+        Auto -> 0
     }
 }
 
-/// The largest remainder still waiting for a cell, earliest first. A remainder
-/// of -1 marks a child that is not flexible or has already been given one.
-pure fn biggest(rest: &Array[Int]) -> usize? {
-    let mut best = -1
+pure fn biggest(rest: &Array[i128]) -> usize? {
+    let mut best: i128 = -1
     let mut at: usize = 0
     let mut found = false
     for i in 0..rest.len() {
@@ -227,10 +415,6 @@ type Sizing =
     | Weighted(weight: Int)
     | Auto
 
-/// Why not a `_ -> Auto` fall-through: a wrapper that forgets to pass its
-/// child's sizing through silently resizes it, which is invisible to every
-/// rendering test. Spelling every variant out makes a new one a compile error
-/// (`E814`) instead.
 pure fn sizing[M](n: &Node[M]) -> Sizing {
     match n {
         Fixed(cells, kid) -> Sizing.FixedAt(cells)
@@ -243,21 +427,118 @@ pure fn sizing[M](n: &Node[M]) -> Sizing {
         Reserve(names, kid) -> through(kid)
         Cursor(dx, dy, kid) -> through(kid)
         Text(s) -> Sizing.Auto
+        Ansi(s) -> Sizing.Auto
         Column(kids) -> Sizing.Auto
         Row(kids) -> Sizing.Auto
-        // A border adds a cell on each side, so the child's own sizing is not
-        // the frame's.
         Bordered(b, edge, kid) -> Sizing.Auto
+        Sized(build) -> Sizing.Weighted(1)
     }
 }
 
-/// A wrapper is as big as what it wraps.
 pure fn through[M](kid: &alloc.Box[Node[M]]) -> Sizing {
     kid.with((n: &Node[M]) => sizing(n))
 }
 
+pure fn outerSizeAt[M](kids: &Array[Node[M]], i: usize, axis: Axis) -> Int {
+    kids.with(i, (n: &Node[M]) => outerSize(n, axis)) || 0
+}
+
+pure fn outerSize[M](n: &Node[M], axis: Axis) -> Int {
+    match n {
+        Text(s) -> if axis is Axis.Vertical {
+            lineCount(s)
+        } else {
+            tameWidth(s)
+        }
+        Ansi(s) -> if axis is Axis.Vertical {
+            lineCount(s)
+        } else {
+            ansiWidth(s)
+        }
+        Column(kids) -> if axis is Axis.Vertical {
+            sumSize(kids, axis)
+        } else {
+            maxSize(kids, axis)
+        }
+        Row(kids) -> if axis is Axis.Vertical {
+            maxSize(kids, axis)
+        } else {
+            sumSize(kids, axis)
+        }
+        Fixed(cells, kid) -> math.max(0, cells)
+        Flex(weight, kid) -> 0
+        Styled(st, kid) -> outerSizeKid(kid, axis)
+        OnKey(h, kid) -> outerSizeKid(kid, axis)
+        OnPaste(h, kid) -> outerSizeKid(kid, axis)
+        Focus(on, kid) -> outerSizeKid(kid, axis)
+        Inert(kid) -> outerSizeKid(kid, axis)
+        Reserve(names, kid) -> outerSizeKid(kid, axis)
+        Cursor(dx, dy, kid) -> outerSizeKid(kid, axis)
+        Bordered(b, edge, kid) -> outerSizeKid(kid, axis) + 2
+        Sized(build) -> 0
+    }
+}
+
+pure fn outerSizeKid[M](kid: &alloc.Box[Node[M]], axis: Axis) -> Int {
+    kid.with((n: &Node[M]) => outerSize(n, axis))
+}
+
+pure fn sumSize[M](kids: &Array[Node[M]], axis: Axis) -> Int {
+    let mut total = 0
+    for kid in kids {
+        total = total + outerSize(kid, axis)
+    }
+    total
+}
+
+pure fn maxSize[M](kids: &Array[Node[M]], axis: Axis) -> Int {
+    let mut best = 0
+    for kid in kids {
+        let got = outerSize(kid, axis)
+        if got > best {
+            best = got
+        }
+    }
+    best
+}
+
+pure fn lineCount(s: &String) -> Int {
+    let bs = s.toBytes()
+    let mut count = 1
+    let mut i: usize = 0
+    for i < bs.len() {
+        if (bs.get(i) || 0) == 0x0a {
+            count = count + 1
+        }
+        i = i + 1
+    }
+    count
+}
+
+pure fn tameWidth(s: &String) -> Int {
+    let mut best = 0
+    for line in s.split("\n") {
+        let w = fit.textWidth(&tame(&line))
+        if w > best {
+            best = w
+        }
+    }
+    best
+}
+
+pure fn ansiWidth(s: &String) -> Int {
+    let mut best = 0
+    for line in s.split("\n") {
+        let w = fit.textWidth(&cleanAnsi(&line))
+        if w > best {
+            best = w
+        }
+    }
+    best
+}
+
 pure fn drawColumn[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
-    let heights = shares(kids, rows)
+    let heights = sharesAlong(kids, rows, Axis.Vertical)
     let mut out = Array.empty[String]()
     for i in 0..kids.len() {
         let h = heights.get(i) || 0
@@ -269,13 +550,20 @@ pure fn drawColumn[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profil
 }
 
 pure fn drawRow[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
-    let widths = shares(kids, cols)
+    let widths = sharesAlong(kids, cols, Axis.Horizontal)
     let mut blocks = Array.empty[Array[String]]()
+    let mut used = 0
     for i in 0..kids.len() {
         let w = widths.get(i) || 0
-        let block = kids.with(i, (n: &Node[M]) => render(n, w, rows, p)) || Array.empty[String]()
+        used = used + w
+        let block = if w > 0 {
+            kids.with(i, (n: &Node[M]) => render(n, w, rows, p)) || Array.empty[String]()
+        } else {
+            Array.empty[String]()
+        }
         blocks.push(block)
     }
+    let gap = math.max(0, cols - used)
     let mut out = Array.empty[String]()
     let mut r: usize = 0
     let want = rows.toUsize() || 0
@@ -286,6 +574,9 @@ pure fn drawRow[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profile) 
             let piece = blocks.with(c, (b: &Array[String]) => b.get(r) || "") || ""
             line = line.concat(piece)
             c = c + 1
+        }
+        if gap > 0 {
+            line = line.concat(" ".repeat(gap.toUsize() || 0))
         }
         out.push(line)
         r = r + 1
@@ -302,10 +593,6 @@ pub type Spot = {
 /// Where the terminal's cursor goes: the first `Node.Cursor` in view order,
 /// resolved from its subtree's own corner to a cell of the whole screen. None
 /// when the view asks for no cursor, which leaves it hidden.
-///
-/// Why a second pass instead of a field on the frame: `render` returns lines
-/// and nothing else, and 20 geometry tests pin that. The two walks share
-/// `shares` and `inner`, which is where they could otherwise drift.
 pub pure fn cursorOf[M](n: &Node[M], cols: Int, rows: Int) -> Spot? {
     spotIn(n, 0, 0, cols, rows)
 }
@@ -316,6 +603,7 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
     }
     match n {
         Text(s) -> None
+        Ansi(s) -> None
         Column(kids) -> spotColumn(kids, x, y, cols, rows)
         Row(kids) -> spotRow(kids, x, y, cols, rows)
         Fixed(cells, kid) -> spotOnly(kid, x, y, cols, rows)
@@ -328,9 +616,6 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
         OnKey(h, kid) -> spotOnly(kid, x, y, cols, rows)
         OnPaste(h, kid) -> spotOnly(kid, x, y, cols, rows)
         Reserve(names, kid) -> spotOnly(kid, x, y, cols, rows)
-        // A subtree that cannot hear the keyboard does not get the cursor
-        // either. That is what keeps "one caret on the screen" structural
-        // rather than a rule widget authors have to remember.
         Focus(on, kid) -> if on {
             spotOnly(kid, x, y, cols, rows)
         } else {
@@ -341,6 +626,10 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
             col: x + math.min(math.max(0, dx), cols - 1)
             row: y + math.min(math.max(0, dy), rows - 1)
         })
+        Sized(build) -> {
+            let child = build(cols, rows)
+            spotIn(&child, x, y, cols, rows)
+        }
     }
 }
 
@@ -349,7 +638,7 @@ pure fn spotOnly[M](kid: &alloc.Box[Node[M]], x: Int, y: Int, cols: Int, rows: I
 }
 
 pure fn spotColumn[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
-    let heights = shares(kids, rows)
+    let heights = sharesAlong(kids, rows, Axis.Vertical)
     let mut top = y
     for i in 0..kids.len() {
         let h = heights.get(i) || 0
@@ -364,7 +653,7 @@ pure fn spotColumn[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: In
 }
 
 pure fn spotRow[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
-    let widths = shares(kids, cols)
+    let widths = sharesAlong(kids, cols, Axis.Horizontal)
     let mut left = x
     for i in 0..kids.len() {
         let w = widths.get(i) || 0

@@ -6,6 +6,7 @@ import sty from github.com/kigumi-dev/exp/style
 /// node is lifted into its parent's with `mapNode`.
 pub type Node[M] =
     | Text(s: String)
+    | Ansi(s: String)
     | Column(kids: Array[Node[M]])
     | Row(kids: Array[Node[M]])
     | Fixed(cells: Int, kid: alloc.Box[Node[M]])
@@ -18,6 +19,7 @@ pub type Node[M] =
     | Inert(kid: alloc.Box[Node[M]])
     | Reserve(names: Array[String], kid: alloc.Box[Node[M]])
     | Cursor(dx: Int, dy: Int, kid: alloc.Box[Node[M]])
+    | Sized(build: pure fn(Int, Int) -> Node[M])
 
 /// An empty view.
 pub pure fn empty[M]() -> Node[M] {
@@ -70,7 +72,10 @@ pub pure fn onPaste[M](kid: Node[M], handler: escaping pure fn(String) -> M?) ->
 }
 
 /// Emits msg when one of the named keys is pressed, in the spelling of
-/// `ansi.Key.name` ("ctrl+c", "enter", "q").
+/// `ansi.Key.name`: `"ctrl+c"`, `"alt+left"`, `"shift+tab"`, `"enter"`, `"a"`.
+/// Shift is folded into a printable rune (`"A"`, not `"shift+a"`), and bytes
+/// shared with named keys keep the named spelling (`0x09` is `"tab"`, not
+/// `"ctrl+i"`).
 pub pure fn onKeyName[M: Copy](kid: Node[M], name: String, msg: M) -> Node[M] {
     Node.OnKey((k) => if k.name() == name {
         Some(msg)
@@ -81,13 +86,13 @@ pub pure fn onKeyName[M: Copy](kid: Node[M], name: String, msg: M) -> Node[M] {
 
 /// One stop of the focus ring. The subtree hears input only while `on`, and
 /// `focusCount` counts it either way, so the ring comes from the view rather
-/// than from a list the app keeps in step by hand.
+/// than from a list the app keeps in step by hand. A focused subtree is tried
+/// before the rest of the tree when a key arrives.
 pub pure fn focus[M](kid: Node[M], on: Bool) -> Node[M] {
     Node.Focus(on, alloc.Box.new(kid))
 }
 
-/// A subtree that hears nothing and offers no focus stop. It still draws, so
-/// this is what a modal lays over the rest of the screen.
+/// A subtree that hears nothing and offers no focus stop. It still draws.
 pub pure fn inert[M](kid: Node[M]) -> Node[M] {
     Node.Inert(alloc.Box.new(kid))
 }
@@ -97,6 +102,15 @@ pub pure fn inert[M](kid: Node[M]) -> Node[M] {
 /// handler sits.
 pub pure fn reserve[M](kid: Node[M], names: Array[String]) -> Node[M] {
     Node.Reserve(names, alloc.Box.new(kid))
+}
+
+/// Builds the subtree when the layout knows the box it was given. The callback
+/// can capture only Copy values; move-only values such as `Array` cannot be
+/// captured (`E413`). A `Sized` child fills the space left by fixed and auto
+/// siblings, like `flex(..., 1)`; wrap it in `fixed` or `flex` to override
+/// that.
+pub pure fn sized[M](build: escaping pure fn(Int, Int) -> Node[M]) -> Node[M] {
+    Node.Sized(build)
 }
 
 /// Asks for the terminal's own cursor, `dx` cells right and `dy` rows down
@@ -127,6 +141,7 @@ pure fn mapKid[A, B](kid: alloc.Box[Node[A]], f: escaping pure fn(A) -> B) -> al
 pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
     match n {
         Text(s) -> Node.Text(s)
+        Ansi(s) -> Node.Ansi(s)
         Column(kids) -> Node.Column(mapKids(kids, f))
         Row(kids) -> Node.Row(mapKids(kids, f))
         Fixed(cells, kid) -> Node.Fixed(cells, mapKid(kid, f))
@@ -139,15 +154,31 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Inert(kid) -> Node.Inert(mapKid(kid, f))
         Reserve(names, kid) -> Node.Reserve(names, mapKid(kid, f))
         Cursor(dx, dy, kid) -> Node.Cursor(dx, dy, mapKid(kid, f))
+        Sized(build) -> Node.Sized((cols: Int, rows: Int) => mapNode(build(cols, rows), f))
     }
 }
 
-/// The message the first handler that claims k produces, walking the tree
-/// depth first. None when nothing claims it. The node is borrowed, so the
-/// runtime can paint it and dispatch against the same tree.
+const fallbackCols: Int = 80
+const fallbackRows: Int = 24
+
+/// The message the first handler that claims k produces. A focused subtree is
+/// asked first; if it does not claim the key the rest of the tree is tried.
+/// None when nothing claims it.
 pub pure fn dispatch[M](n: &Node[M], k: key.Key) -> M? {
-    let handlers = keyHandlers(n, k.name())
-    for h in handlers {
+    dispatchAt(n, k, fallbackCols, fallbackRows)
+}
+
+/// `dispatch` with the box that `Sized` nodes should build against.
+pub pure fn dispatchAt[M](n: &Node[M], k: key.Key, cols: Int, rows: Int) -> M? {
+    let name = k.name()
+    let focused = focusedKeyHandlers(n, name.clone(), cols, rows)
+    for h in focused {
+        if h(k) is Some(m) {
+            return Some(m)
+        }
+    }
+    let all = allKeyHandlers(n, name, cols, rows)
+    for h in all {
         if h(k) is Some(m) {
             return Some(m)
         }
@@ -155,61 +186,159 @@ pub pure fn dispatch[M](n: &Node[M], k: key.Key) -> M? {
     None
 }
 
-/// Every handler the key may reach, in the order the walk would try them.
-///
-/// Why collect rather than call while walking: handing a child callback the
-/// key and also returning a handler's result from the same match joins the two
-/// borrows, and the checker ties the joined result to the tree. Plain handler
-/// values copied into an array carry no such borrow.
-pure fn keyHandlers[M](n: &Node[M], name: String) -> Array[pure fn(key.Key) -> M?] {
+pure fn focusedKeyHandlers[M](n: &Node[M], name: String, cols: Int, rows: Int) -> Array[pure fn(key.Key) -> M?] {
     match n {
         Text(_) -> Array.empty[pure fn(key.Key) -> M?]()
-        Column(kids) -> handlersIn(kids, name)
-        Row(kids) -> handlersIn(kids, name)
-        Fixed(_, kid) -> kidHandlers(kid, name)
-        Flex(_, kid) -> kidHandlers(kid, name)
-        Styled(_, kid) -> kidHandlers(kid, name)
-        Bordered(_, _, kid) -> kidHandlers(kid, name)
-        OnPaste(_, kid) -> kidHandlers(kid, name)
-        Cursor(_, _, kid) -> kidHandlers(kid, name)
+        Ansi(_) -> Array.empty[pure fn(key.Key) -> M?]()
+        Column(kids) -> focusedKeyHandlersIn(kids, name, cols, rows, true)
+        Row(kids) -> focusedKeyHandlersIn(kids, name, cols, rows, false)
+        Fixed(_, kid) -> focusedKeyHandlersKid(kid, name, cols, rows)
+        Flex(_, kid) -> focusedKeyHandlersKid(kid, name, cols, rows)
+        Styled(_, kid) -> focusedKeyHandlersKid(kid, name, cols, rows)
+        Bordered(_, _, kid) -> {
+            let slot = inner(cols, rows)
+            focusedKeyHandlersKid(kid, name, slot.cols, slot.rows)
+        }
+        OnKey(_, kid) -> focusedKeyHandlersKid(kid, name, cols, rows)
+        OnPaste(_, kid) -> focusedKeyHandlersKid(kid, name, cols, rows)
+        Cursor(_, _, kid) -> focusedKeyHandlersKid(kid, name, cols, rows)
         Focus(on, kid) -> if on {
-            kidHandlers(kid, name)
+            allKeyHandlersKid(kid, name, cols, rows)
         } else {
             Array.empty[pure fn(key.Key) -> M?]()
         }
-        // Pruned rather than searched: no handler under here is even asked, so
-        // an unfocused widget cannot claim a key its own handler would have.
         Inert(_) -> Array.empty[pure fn(key.Key) -> M?]()
         Reserve(names, kid) -> if names.contains(name) {
             Array.empty[pure fn(key.Key) -> M?]()
         } else {
-            kidHandlers(kid, name)
+            focusedKeyHandlersKid(kid, name, cols, rows)
         }
-        OnKey(h, kid) -> {
-            let mut out = Array.empty[pure fn(key.Key) -> M?]()
-            out.appendAll(kidHandlers(kid, name))
-            out.appendAll(Array.of[pure fn(key.Key) -> M?](h))
-            out
+        Sized(build) -> {
+            let child = build(cols, rows)
+            focusedKeyHandlers(&child, name, cols, rows)
         }
     }
 }
 
-pure fn kidHandlers[M](kid: &alloc.Box[Node[M]], name: String) -> Array[pure fn(key.Key) -> M?] {
-    kid.with((inner: &Node[M]) => keyHandlers(inner, name))
+pure fn focusedKeyHandlersKid[M](kid: &alloc.Box[Node[M]], name: String, cols: Int, rows: Int) -> Array[pure fn(key.Key) -> M?] {
+    kid.with((inner: &Node[M]) => focusedKeyHandlers(inner, name, cols, rows))
 }
 
-pure fn handlersIn[M](kids: &Array[Node[M]], name: String) -> Array[pure fn(key.Key) -> M?] {
+pure fn focusedKeyHandlersIn[M](kids: &Array[Node[M]], name: String, cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(key.Key) -> M?] {
+    let shares = if vertical {
+        sharesAlong(kids, rows, Axis.Vertical)
+    } else {
+        sharesAlong(kids, cols, Axis.Horizontal)
+    }
     let mut out = Array.empty[pure fn(key.Key) -> M?]()
-    for kid in kids {
-        out.appendAll(keyHandlers(kid, name))
+    let mut i: usize = 0
+    for i < kids.len() {
+        let take = shares.get(i) || 0
+        if take > 0 {
+            let cw = if vertical {
+                cols
+            } else {
+                take
+            }
+            let ch = if vertical {
+                take
+            } else {
+                rows
+            }
+            let part = kids.with(i, (kid: &Node[M]) => focusedKeyHandlers(kid, name.clone(), cw, ch)) || Array.empty[pure fn(key.Key) -> M?]()
+            out.appendAll(part)
+        }
+        i = i + 1
     }
     out
 }
 
-/// The message the first handler that claims the pasted text produces.
+pure fn allKeyHandlers[M](n: &Node[M], name: String, cols: Int, rows: Int) -> Array[pure fn(key.Key) -> M?] {
+    match n {
+        Text(_) -> Array.empty[pure fn(key.Key) -> M?]()
+        Ansi(_) -> Array.empty[pure fn(key.Key) -> M?]()
+        Column(kids) -> allKeyHandlersIn(kids, name, cols, rows, true)
+        Row(kids) -> allKeyHandlersIn(kids, name, cols, rows, false)
+        Fixed(_, kid) -> allKeyHandlersKid(kid, name, cols, rows)
+        Flex(_, kid) -> allKeyHandlersKid(kid, name, cols, rows)
+        Styled(_, kid) -> allKeyHandlersKid(kid, name, cols, rows)
+        Bordered(_, _, kid) -> {
+            let slot = inner(cols, rows)
+            allKeyHandlersKid(kid, name, slot.cols, slot.rows)
+        }
+        OnPaste(_, kid) -> allKeyHandlersKid(kid, name, cols, rows)
+        Cursor(_, _, kid) -> allKeyHandlersKid(kid, name, cols, rows)
+        Focus(on, kid) -> if on {
+            allKeyHandlersKid(kid, name, cols, rows)
+        } else {
+            Array.empty[pure fn(key.Key) -> M?]()
+        }
+        Inert(_) -> Array.empty[pure fn(key.Key) -> M?]()
+        Reserve(names, kid) -> if names.contains(name) {
+            Array.empty[pure fn(key.Key) -> M?]()
+        } else {
+            allKeyHandlersKid(kid, name, cols, rows)
+        }
+        OnKey(h, kid) -> {
+            let mut out = allKeyHandlersKid(kid, name, cols, rows)
+            out.appendAll(Array.of[pure fn(key.Key) -> M?](h))
+            out
+        }
+        Sized(build) -> {
+            let child = build(cols, rows)
+            allKeyHandlers(&child, name, cols, rows)
+        }
+    }
+}
+
+pure fn allKeyHandlersKid[M](kid: &alloc.Box[Node[M]], name: String, cols: Int, rows: Int) -> Array[pure fn(key.Key) -> M?] {
+    kid.with((inner: &Node[M]) => allKeyHandlers(inner, name, cols, rows))
+}
+
+pure fn allKeyHandlersIn[M](kids: &Array[Node[M]], name: String, cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(key.Key) -> M?] {
+    let shares = if vertical {
+        sharesAlong(kids, rows, Axis.Vertical)
+    } else {
+        sharesAlong(kids, cols, Axis.Horizontal)
+    }
+    let mut out = Array.empty[pure fn(key.Key) -> M?]()
+    let mut i: usize = 0
+    for i < kids.len() {
+        let take = shares.get(i) || 0
+        if take > 0 {
+            let cw = if vertical {
+                cols
+            } else {
+                take
+            }
+            let ch = if vertical {
+                take
+            } else {
+                rows
+            }
+            let part = kids.with(i, (kid: &Node[M]) => allKeyHandlers(kid, name.clone(), cw, ch)) || Array.empty[pure fn(key.Key) -> M?]()
+            out.appendAll(part)
+        }
+        i = i + 1
+    }
+    out
+}
+
+/// The message the first paste handler that claims the text produces.
 pub pure fn dispatchPaste[M](n: &Node[M], pasted: String) -> M? {
-    let handlers = pasteHandlers(n)
-    for h in handlers {
+    dispatchPasteAt(n, pasted, fallbackCols, fallbackRows)
+}
+
+/// `dispatchPaste` with the box that `Sized` nodes should build against.
+pub pure fn dispatchPasteAt[M](n: &Node[M], pasted: String, cols: Int, rows: Int) -> M? {
+    let focused = focusedPasteHandlers(n, cols, rows)
+    for h in focused {
+        if h(pasted) is Some(m) {
+            return Some(m)
+        }
+    }
+    let all = allPasteHandlers(n, cols, rows)
+    for h in all {
         if h(pasted) is Some(m) {
             return Some(m)
         }
@@ -217,43 +346,132 @@ pub pure fn dispatchPaste[M](n: &Node[M], pasted: String) -> M? {
     None
 }
 
-pure fn pasteHandlers[M](n: &Node[M]) -> Array[pure fn(String) -> M?] {
+pure fn focusedPasteHandlers[M](n: &Node[M], cols: Int, rows: Int) -> Array[pure fn(String) -> M?] {
     match n {
         Text(_) -> Array.empty[pure fn(String) -> M?]()
-        Column(kids) -> pasteHandlersIn(kids)
-        Row(kids) -> pasteHandlersIn(kids)
-        Fixed(_, kid) -> kidPasteHandlers(kid)
-        Flex(_, kid) -> kidPasteHandlers(kid)
-        Styled(_, kid) -> kidPasteHandlers(kid)
-        Bordered(_, _, kid) -> kidPasteHandlers(kid)
-        OnKey(_, kid) -> kidPasteHandlers(kid)
-        Cursor(_, _, kid) -> kidPasteHandlers(kid)
+        Ansi(_) -> Array.empty[pure fn(String) -> M?]()
+        Column(kids) -> focusedPasteHandlersIn(kids, cols, rows, true)
+        Row(kids) -> focusedPasteHandlersIn(kids, cols, rows, false)
+        Fixed(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        Flex(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        Styled(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        Bordered(_, _, kid) -> {
+            let slot = inner(cols, rows)
+            focusedPasteHandlersKid(kid, slot.cols, slot.rows)
+        }
+        OnKey(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        OnPaste(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        Cursor(_, _, kid) -> focusedPasteHandlersKid(kid, cols, rows)
         Focus(on, kid) -> if on {
-            kidPasteHandlers(kid)
+            allPasteHandlersKid(kid, cols, rows)
         } else {
             Array.empty[pure fn(String) -> M?]()
         }
         Inert(_) -> Array.empty[pure fn(String) -> M?]()
-        // Reserved names are key names and a paste is not a key, so the one
-        // gate that does cover both is `Inert`.
-        Reserve(_, kid) -> kidPasteHandlers(kid)
-        OnPaste(h, kid) -> {
-            let mut out = Array.empty[pure fn(String) -> M?]()
-            out.appendAll(kidPasteHandlers(kid))
-            out.appendAll(Array.of[pure fn(String) -> M?](h))
-            out
+        Reserve(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        Sized(build) -> {
+            let child = build(cols, rows)
+            focusedPasteHandlers(&child, cols, rows)
         }
     }
 }
 
-pure fn kidPasteHandlers[M](kid: &alloc.Box[Node[M]]) -> Array[pure fn(String) -> M?] {
-    kid.with((inner: &Node[M]) => pasteHandlers(inner))
+pure fn focusedPasteHandlersKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int) -> Array[pure fn(String) -> M?] {
+    kid.with((inner: &Node[M]) => focusedPasteHandlers(inner, cols, rows))
 }
 
-pure fn pasteHandlersIn[M](kids: &Array[Node[M]]) -> Array[pure fn(String) -> M?] {
+pure fn focusedPasteHandlersIn[M](kids: &Array[Node[M]], cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(String) -> M?] {
+    let shares = if vertical {
+        sharesAlong(kids, rows, Axis.Vertical)
+    } else {
+        sharesAlong(kids, cols, Axis.Horizontal)
+    }
     let mut out = Array.empty[pure fn(String) -> M?]()
-    for kid in kids {
-        out.appendAll(pasteHandlers(kid))
+    let mut i: usize = 0
+    for i < kids.len() {
+        let take = shares.get(i) || 0
+        if take > 0 {
+            let cw = if vertical {
+                cols
+            } else {
+                take
+            }
+            let ch = if vertical {
+                take
+            } else {
+                rows
+            }
+            let part = kids.with(i, (kid: &Node[M]) => focusedPasteHandlers(kid, cw, ch)) || Array.empty[pure fn(String) -> M?]()
+            out.appendAll(part)
+        }
+        i = i + 1
+    }
+    out
+}
+
+pure fn allPasteHandlers[M](n: &Node[M], cols: Int, rows: Int) -> Array[pure fn(String) -> M?] {
+    match n {
+        Text(_) -> Array.empty[pure fn(String) -> M?]()
+        Ansi(_) -> Array.empty[pure fn(String) -> M?]()
+        Column(kids) -> allPasteHandlersIn(kids, cols, rows, true)
+        Row(kids) -> allPasteHandlersIn(kids, cols, rows, false)
+        Fixed(_, kid) -> allPasteHandlersKid(kid, cols, rows)
+        Flex(_, kid) -> allPasteHandlersKid(kid, cols, rows)
+        Styled(_, kid) -> allPasteHandlersKid(kid, cols, rows)
+        Bordered(_, _, kid) -> {
+            let slot = inner(cols, rows)
+            allPasteHandlersKid(kid, slot.cols, slot.rows)
+        }
+        OnKey(_, kid) -> allPasteHandlersKid(kid, cols, rows)
+        Cursor(_, _, kid) -> allPasteHandlersKid(kid, cols, rows)
+        Focus(on, kid) -> if on {
+            allPasteHandlersKid(kid, cols, rows)
+        } else {
+            Array.empty[pure fn(String) -> M?]()
+        }
+        Inert(_) -> Array.empty[pure fn(String) -> M?]()
+        Reserve(_, kid) -> allPasteHandlersKid(kid, cols, rows)
+        OnPaste(h, kid) -> {
+            let mut out = allPasteHandlersKid(kid, cols, rows)
+            out.appendAll(Array.of[pure fn(String) -> M?](h))
+            out
+        }
+        Sized(build) -> {
+            let child = build(cols, rows)
+            allPasteHandlers(&child, cols, rows)
+        }
+    }
+}
+
+pure fn allPasteHandlersKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int) -> Array[pure fn(String) -> M?] {
+    kid.with((inner: &Node[M]) => allPasteHandlers(inner, cols, rows))
+}
+
+pure fn allPasteHandlersIn[M](kids: &Array[Node[M]], cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(String) -> M?] {
+    let shares = if vertical {
+        sharesAlong(kids, rows, Axis.Vertical)
+    } else {
+        sharesAlong(kids, cols, Axis.Horizontal)
+    }
+    let mut out = Array.empty[pure fn(String) -> M?]()
+    let mut i: usize = 0
+    for i < kids.len() {
+        let take = shares.get(i) || 0
+        if take > 0 {
+            let cw = if vertical {
+                cols
+            } else {
+                take
+            }
+            let ch = if vertical {
+                take
+            } else {
+                rows
+            }
+            let part = kids.with(i, (kid: &Node[M]) => allPasteHandlers(kid, cw, ch)) || Array.empty[pure fn(String) -> M?]()
+            out.appendAll(part)
+        }
+        i = i + 1
     }
     out
 }

@@ -3,11 +3,6 @@ import tui from github.com/kigumi-dev/bright-bunny
 import w from github.com/kigumi-dev/bright-bunny/widgets
 import sty from github.com/kigumi-dev/exp/style
 
-/// How wide each field draws. A pure view cannot ask the layout how much room
-/// it was given, so the width is the app's to declare -- the same number is
-/// handed to `fixed` and to the widget.
-const FIELD = 28
-
 /// Two fields and one ordinal saying which of them holds the keyboard. That
 /// ordinal is the whole of focus: no ids, nothing in the runtime, and no copy
 /// of it anywhere else.
@@ -77,15 +72,27 @@ pure fn look(hint: String) -> w.InputLook {
     }
 }
 
+pure fn copyInput(i: &w.Input) -> w.Input {
+    w.Input {
+        text: i.text.concat("")
+        caret: i.caret
+    }
+}
+
 pure fn field(i: &w.Input, label: String, hint: String, at: Int, on: Bool) -> tui.Node[Msg] {
-    let box: tui.Node[Msg] = tui.mapNode(w.inputView(i, on, FIELD, &look(hint)), (x: w.InputMsg) => Msg.Edit(at, x))
-    tui.row(Array.of[tui.Node[Msg]](tui.fixed(tui.Node.Text(" ${label}"), 7), tui.fixed(box, FIELD), tui.flex(tui.empty[Msg](), 1)))
+    let value = copyInput(i)
+    let appearance = look(hint)
+    let input: tui.Node[Msg] = tui.sized((cols: Int, rows: Int) => {
+        let _ = rows
+        tui.mapNode(w.inputView(&value, on, cols, &appearance), (x: w.InputMsg) => Msg.Edit(at, x))
+    })
+    tui.row(Array.of[tui.Node[Msg]](tui.fixed(tui.Node.Text(" ${label}"), 7), tui.flex(input, 1)))
 }
 
 pure fn layout(m: &Model) -> tui.Node[Msg] {
     let rows: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(field(&m.name, "name", "your name", 0, m.on == 0), 1), tui.fixed(tui.empty[Msg](), 1), tui.fixed(field(&m.host, "host", "example.com", 1, m.on == 1), 1), tui.flex(tui.empty[Msg](), 1)))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" kigumi tui — form "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
-    let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" tab/shift+tab move   ctrl+u clear   ctrl+c quit "), sty.plain().withDim(true))
+    let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" tab/shift+tab move   ctrl+a/e/k/u/w edit   ctrl+c quit "), sty.plain().withDim(true))
     let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(rows, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
     // Reserve goes directly around the subtree whose keys are being claimed,
     // under the bindings that claim them. Without it a widget that grabs every

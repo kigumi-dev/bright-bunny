@@ -207,9 +207,61 @@ test "a newline in text still starts a new row" {
     test.expectEq(lines.get(1) || "", "cd")?
 }
 
-test "an escape in text is left alone so styles still work" {
+test "text neutralises escape sequences" {
     let n: Node[Int] = Node.Text("\u{1b}[31mred\u{1b}[0m")
-    let line = render(&n, 3, 1, sty.Profile.NoColor).get(0) || ""
+    let line = render(&n, 8, 1, sty.Profile.NoColor).get(0) || ""
+    test.expectEq(line.contains("\u{1b}"), false)?
+    test.expectEq(fit.textWidth(&line), 8)?
+}
+
+test "an ansi node keeps sgr and drops other escapes" {
+    let n: Node[Int] = Node.Ansi("\u{1b}[31mred\u{1b}[0m\u{1b}[2J\u{1b}]52;c;Zm9v\u{7}x")
+    let line = render(&n, 8, 1, sty.Profile.NoColor).get(0) || ""
     test.expectEq(line.contains("\u{1b}[31m"), true)?
-    test.expectEq(fit.textWidth(&line), 3)?
+    test.expectEq(line.contains("\u{1b}[2J"), false)?
+    test.expectEq(line.contains("\u{1b}]52"), false)?
+    test.expectEq(line.contains("\u{1b}[0m"), true)?
+}
+
+test "huge flex weights share without overflowing" {
+    let kids = Array.of[Node[M]](flex(Node.Text("a"), 4611686018427387904), flex(Node.Text("b"), 4611686018427387904))
+    test.expectEq(shares(&kids, 10), Array.of(5, 5))?
+}
+
+test "a negative fixed size claims nothing" {
+    let kids = Array.of[Node[M]](fixed(Node.Text("a"), -5), flex(Node.Text("b"), 1))
+    test.expectEq(shares(&kids, 10), Array.of(0, 10))?
+}
+
+test "text takes its content height unless flexed" {
+    let n: Node[M] = column(Array.of[Node[M]](Node.Text("title"), Node.Text("body")))
+    let lines = render(&n, 8, 6, sty.Profile.NoColor)
+    test.expectEq(lines.get(0) || "", "title   ")?
+    test.expectEq(lines.get(1) || "", "body    ")?
+    test.expectEq(lines.get(2) || "", "        ")?
+}
+
+test "a sized node sees the box the layout gave it" {
+    let n: Node[M] = column(Array.of[Node[M]](flex(sized((cols: Int, rows: Int) => Node.Text("${cols}x${rows}")), 1)))
+    let lines = render(&n, 7, 2, sty.Profile.NoColor)
+    test.expectEq(lines.get(0) || "", "7x2    ")?
+}
+
+test "a styled column paints the rows below its content" {
+    let bg = sty.plain().withBg(sty.red())
+    let n: Node[M] = styled(column(Array.of[Node[M]](Node.Text("a"))), bg)
+    let lines = render(&n, 4, 3, sty.Profile.TrueColor)
+    test.expectEq((lines.get(2) || "").contains("\u{1b}["), true)?
+}
+
+test "an Ansi run does not leak into its right-hand sibling" {
+    let n: Node[M] = row(Array.of[Node[M]](fixed(Node.Ansi("\u{1b}[31mred"), 5), Node.Text("plain")))
+    let lines = render(&n, 12, 1, sty.Profile.TrueColor)
+    test.expectEq(lines.get(0) || "", "\u{1b}[31mred\u{1b}[0m  plain  ")?
+}
+
+test "a sized node without flex still shows" {
+    let n: Node[M] = column(Array.of[Node[M]](Node.Text("title"), sized((c: Int, r: Int) => Node.Text("body"))))
+    let lines = render(&n, 8, 3, sty.Profile.NoColor)
+    test.expectEq(lines.get(1) || "", "body    ")?
 }
