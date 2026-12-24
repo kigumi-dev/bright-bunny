@@ -1,0 +1,365 @@
+import tui from github.com/kigumi-dev/bright-bunny
+import fit from github.com/kigumi-dev/exp/ansi
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+/// How a column takes its width.
+pub type ColWidth =
+    | Fixed(n: Int)
+    | Grow(w: Int)
+    | Fit
+
+/// A table column with its heading and width rule.
+pub type Column = {
+    pub title String
+    pub width ColWidth
+}
+
+/// A table's selected row, window top, and total height including the header.
+pub type Table = {
+    columns Array[Column]
+    rows Array[Array[String]]
+    at Int
+    top Int
+    height Int
+}
+
+/// A table selection change.
+pub type TableMsg =
+    | Move(by: Int)
+    | Page(by: Int)
+    | ToEdge(right: Bool)
+
+/// A table over `rows` with its selection at `at` and a total height of
+/// `height` rows, one of which is the fixed header.
+pub pure fn table(columns: Array[Column], rows: Array[Array[String]], at: Int, height: Int) -> Table {
+    let h = tableClampHeight(height)
+    let n = rows.len().toInt() || 0
+    let at2 = tableClampAt(at, n)
+    Table {
+        columns: columns
+        rows: rows
+        at: at2
+        top: tableFollow(n, at2, 0, tableBodyRows(h))
+        height: h
+    }
+}
+
+/// The columns of the table.
+pub pure fn tableColumns(t: &Table) -> &Array[Column] {
+    &t.columns
+}
+
+/// The rows of the table.
+pub pure fn tableRows(t: &Table) -> &Array[Array[String]] {
+    &t.rows
+}
+
+/// The index of the selected row.
+pub pure fn tableAt(t: &Table) -> Int {
+    t.at
+}
+
+/// The index of the first visible data row.
+pub pure fn tableTop(t: &Table) -> Int {
+    t.top
+}
+
+/// The total height in rows, including the header.
+pub pure fn tableHeight(t: &Table) -> Int {
+    t.height
+}
+
+pure fn tableClampHeight(height: Int) -> Int {
+    if height < 0 {
+        0
+    } else {
+        height
+    }
+}
+
+pure fn tableBodyRows(height: Int) -> Int {
+    if height > 1 {
+        height - 1
+    } else {
+        0
+    }
+}
+
+pure fn tableClampAt(at: Int, n: Int) -> Int {
+    if n <= 0 || at < 0 {
+        return 0
+    }
+    if at >= n {
+        return n - 1
+    }
+    at
+}
+
+pure fn tableClampTop(top: Int, maxTop: Int) -> Int {
+    if top < 0 {
+        return 0
+    }
+    if top > maxTop {
+        return maxTop
+    }
+    top
+}
+
+pure fn tableMaxTopOf(n: Int, rows: Int) -> Int {
+    if rows <= 0 || n <= rows {
+        return 0
+    }
+    n - rows
+}
+
+pure fn tableFollow(n: Int, at: Int, top: Int, rows: Int) -> Int {
+    if rows <= 0 {
+        return 0
+    }
+    let maxTop = tableMaxTopOf(n, rows)
+    let mut t = tableClampTop(top, maxTop)
+    if at < t {
+        t = at
+    }
+    if at >= t + rows {
+        t = at - rows + 1
+    }
+    tableClampTop(t, maxTop)
+}
+
+/// Updates the total height, keeping the selected row visible.
+pub pure fn tableResize(t: Table, height: Int) -> Table {
+    let Table {
+        columns
+        rows
+        at
+        top
+        height: oldHeight
+    } = t
+    let _ = oldHeight
+    let h = tableClampHeight(height)
+    let n = rows.len().toInt() || 0
+    let at2 = tableClampAt(at, n)
+    Table {
+        columns: columns
+        rows: rows
+        at: at2
+        top: tableFollow(n, at2, top, tableBodyRows(h))
+        height: h
+    }
+}
+
+/// Applies one selection change and scrolls only as far as needed.
+pub pure fn tableStep(t: Table, msg: TableMsg) -> Table {
+    let Table {
+        columns
+        rows
+        at
+        top
+        height
+    } = t
+    let rowsLen = rows.len().toInt() || 0
+    let cur = tableClampAt(at, rowsLen)
+    let last = if rowsLen == 0 {
+        0
+    } else {
+        rowsLen - 1
+    }
+    let body = tableBodyRows(height)
+    match msg {
+        Move(by) -> {
+            let next = tableClampAt(cur + by, rowsLen)
+            Table {
+                columns: columns
+                rows: rows
+                at: next
+                top: tableFollow(rowsLen, next, top, body)
+                height: height
+            }
+        }
+        Page(by) -> {
+            let step = if body > 0 {
+                body
+            } else {
+                10
+            }
+            let next = tableClampAt(cur + by * step, rowsLen)
+            let maxTop = tableMaxTopOf(rowsLen, body)
+            let moved = tableClampTop(top + by * step, maxTop)
+            Table {
+                columns: columns
+                rows: rows
+                at: next
+                top: tableFollow(rowsLen, next, moved, body)
+                height: height
+            }
+        }
+        ToEdge(right) -> {
+            let next = if right {
+                last
+            } else {
+                0
+            }
+            Table {
+                columns: columns
+                rows: rows
+                at: next
+                top: tableFollow(rowsLen, next, top, body)
+                height: height
+            }
+        }
+    }
+}
+
+/// Claims selection keys, leaving tab and enter to the app.
+pub pure fn tableKey(k: key.Key) -> TableMsg? {
+    if k.ctrl || k.alt {
+        return None
+    }
+    match k.code {
+        key.Code.Up -> Some(TableMsg.Move(-1))
+        key.Code.Down -> Some(TableMsg.Move(1))
+        key.Code.Rune(c) -> if c == 'k' {
+            Some(TableMsg.Move(-1))
+        } else if c == 'j' {
+            Some(TableMsg.Move(1))
+        } else {
+            None
+        }
+        key.Code.PageUp -> Some(TableMsg.Page(-1))
+        key.Code.PageDown -> Some(TableMsg.Page(1))
+        key.Code.Home -> Some(TableMsg.ToEdge(false))
+        key.Code.End -> Some(TableMsg.ToEdge(true))
+        _ -> None
+    }
+}
+
+/// How a table draws its header, selected row, blurred row, and empty state.
+pub type TableLook = {
+    pub header sty.Style
+    pub selected sty.Style
+    pub blurred sty.Style
+    pub empty String
+}
+
+/// The default table appearance with a bold header and a bold selection.
+pub pure fn tableLook() -> TableLook {
+    TableLook {
+        header: sty.plain().withBold(true)
+        selected: sty.plain().withBold(true)
+        blurred: sty.plain().withDim(true)
+        empty: ""
+    }
+}
+
+pure fn fitWidthOf(columns: &Array[Column], rows: &Array[Array[String]], idx: usize) -> Int {
+    let mut w = 0
+    if columns.get(idx) is Some(col) {
+        w = fit.textWidth(&col.title)
+    }
+    for row in rows {
+        if row.get(idx) is Some(cell) {
+            let cw = fit.textWidth(cell)
+            if cw > w {
+                w = cw
+            }
+        }
+    }
+    w
+}
+
+pure fn fitWidths(columns: &Array[Column], rows: &Array[Array[String]]) -> Array[Int] {
+    let mut out = Array.empty[Int]()
+    for i in 0..columns.len() {
+        out.push(fitWidthOf(columns, rows, i))
+    }
+    out
+}
+
+pure fn cellWidthNode(node: tui.Node[TableMsg], col: &Column, fitW: Int) -> tui.Node[TableMsg] {
+    match col.width {
+        ColWidth.Fixed(n) -> tui.fixed(node, if n < 0 {
+            0
+        } else {
+            n
+        })
+        ColWidth.Grow(w) -> tui.flex(node, if w <= 0 {
+            1
+        } else {
+            w
+        })
+        ColWidth.Fit -> tui.fixed(node, fitW)
+    }
+}
+
+pure fn tableRowNode(row: &Array[String], columns: &Array[Column], widths: &Array[Int]) -> tui.Node[TableMsg] {
+    let mut kids = Array.empty[tui.Node[TableMsg]]()
+    for i in 0..columns.len() {
+        let col = columns.get(i) || Column {
+            title: ""
+            width: ColWidth.Fit
+        }
+        let cell = row.get(i) || ""
+        let text: tui.Node[TableMsg] = tui.Node.Text(cell.concat(""))
+        kids.push(cellWidthNode(text, &col, widths.get(i) || 0))
+    }
+    tui.row(kids)
+}
+
+pure fn headerRowNode(columns: &Array[Column], widths: &Array[Int]) -> tui.Node[TableMsg] {
+    let mut kids = Array.empty[tui.Node[TableMsg]]()
+    for i in 0..columns.len() {
+        let col = columns.get(i) || Column {
+            title: ""
+            width: ColWidth.Fit
+        }
+        let text: tui.Node[TableMsg] = tui.Node.Text(col.title.concat(""))
+        kids.push(cellWidthNode(text, &col, widths.get(i) || 0))
+    }
+    tui.row(kids)
+}
+
+/// The table as a view. The header stays put; only the visible data rows are
+/// built.
+pub pure fn tableView(t: &Table, on: Bool, look: &TableLook) -> tui.Node[TableMsg] {
+    if t.height <= 0 {
+        return tui.column(Array.empty[tui.Node[TableMsg]]())
+    }
+    let widths = fitWidths(&t.columns, &t.rows)
+    let mut kids = Array.empty[tui.Node[TableMsg]]()
+    let header: tui.Node[TableMsg] = tui.styled(headerRowNode(&t.columns, &widths), look.header)
+    kids.push(tui.fixed(header, 1))
+    let body = tableBodyRows(t.height)
+    if body > 0 {
+        let n = t.rows.len().toInt() || 0
+        let at = tableClampAt(t.at, n)
+        let top = tableFollow(n, at, t.top, body)
+        for i in 0..body {
+            let idx = top + i
+            let row: tui.Node[TableMsg] = if n == 0 {
+                if i == 0 {
+                    tui.styled(tui.Node.Text(look.empty.concat("")), look.blurred)
+                } else {
+                    tui.Node.Text("")
+                }
+            } else if idx < n {
+                let built: tui.Node[TableMsg] = t.rows.with(idx.toUsize() || 0, (row: &Array[String]) => tableRowNode(row, &t.columns, &widths)) || tui.Node.Text("")
+                if idx == at {
+                    let style = if on {
+                        look.selected
+                    } else {
+                        look.blurred
+                    }
+                    tui.styled(built, style)
+                } else {
+                    built
+                }
+            } else {
+                tui.Node.Text("")
+            }
+            kids.push(tui.fixed(row, 1))
+        }
+    }
+    tui.focus(tui.onKey(tui.column(kids), tableKey), on)
+}

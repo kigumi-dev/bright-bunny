@@ -1,0 +1,136 @@
+import test from std/test
+import tui from github.com/kigumi-dev/bright-bunny
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+pure fn columns() -> Array[Column] {
+    Array.of[Column](
+        Column {
+            title: "id"
+            width: ColWidth.Fixed(2)
+        },
+        Column {
+            title: "name"
+            width: ColWidth.Grow(1)
+        },
+        Column {
+            title: "tag"
+            width: ColWidth.Fit
+        }
+    )
+}
+
+pure fn tenRows() -> Array[Array[String]] {
+    let mut out = Array.empty[Array[String]]()
+    for n in 0..10 {
+        out.push(Array.of[String]("${n}", "row${n}", "t"))
+    }
+    out
+}
+
+pure fn tablePlainLook() -> TableLook {
+    TableLook {
+        header: sty.plain()
+        selected: sty.plain()
+        blurred: sty.plain()
+        empty: ""
+    }
+}
+
+test "a new table clamps selection and height" {
+    let t = table(columns(), tenRows(), 99, 4)
+    test.expectEq(tableAt(&t), 9)?
+    test.expectEq(tableHeight(&t), 4)?
+    test.expectEq(tableTop(&t), 7)?
+    test.expectEq(tableRows(&t).len().toInt() || 0, 10)?
+    test.expectEq(tableColumns(&t).len().toInt() || 0, 3)?
+    test.expectEq(tableHeight(&table(columns(), tenRows(), 0, -3)), 0)?
+    test.expectEq(tableColumns(&table(columns(), tenRows(), 0, 4)).len().toInt() || 0, 3)?
+}
+
+test "moving and paging scroll the body a page at a time" {
+    let t = table(columns(), tenRows(), 0, 4)
+    test.expectEq(tableAt(&tableStep(table(columns(), tenRows(), 0, 4), TableMsg.ToEdge(false))), 0)?
+    let next = tableStep(t, TableMsg.Page(1))
+    test.expectEq(tableAt(&next), 3)?
+    test.expectEq(tableTop(&next), 3)?
+    let paged = tableStep(next, TableMsg.Move(1))
+    test.expectEq(tableAt(&paged), 4)?
+    test.expectEq(tableTop(&paged), 3)?
+    let end = tableStep(paged, TableMsg.ToEdge(true))
+    test.expectEq(tableAt(&end), 9)?
+    test.expectEq(tableTop(&end), 7)?
+    test.expectEq(tableAt(&tableStep(end, TableMsg.Page(-1))), 6)?
+}
+
+test "resizing the table keeps the selected row visible" {
+    let t = table(columns(), tenRows(), 6, 4)
+    test.expectEq(tableTop(&t), 4)?
+    let taller = tableResize(t, 6)
+    test.expectEq(tableHeight(&taller), 6)?
+    test.expectEq(tableTop(&taller), 4)?
+    let all = tableResize(taller, 11)
+    test.expectEq(tableHeight(&all), 11)?
+    test.expectEq(tableTop(&all), 0)?
+}
+
+test "the table claims selection keys and leaves tab alone" {
+    test.expectEq(tableKey(key.plain(key.Code.Up)) is Some(TableMsg.Move(-1)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.Down)) is Some(TableMsg.Move(1)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.PageUp)) is Some(TableMsg.Page(-1)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.PageDown)) is Some(TableMsg.Page(1)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.Home)) is Some(TableMsg.ToEdge(false)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.End)) is Some(TableMsg.ToEdge(true)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.Rune('j'))) is Some(TableMsg.Move(1)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.Rune('k'))) is Some(TableMsg.Move(-1)), true)?
+    test.expectEq(tableKey(key.plain(key.Code.Tab)) is None, true)?
+    test.expectEq(tableKey(key.withCtrl(key.Code.Down)) is None, true)?
+}
+
+test "the table keeps its header fixed while rows scroll" {
+    let rows = Array.of[Array[String]](
+        Array.of[String]("a", "bb", "c"),
+        Array.of[String]("dd", "e", "fff"),
+        Array.of[String]("g", "hh", "i")
+    )
+    let t = table(columns(), rows, 2, 3)
+    let out = tui.render(&tableView(&t, true, &tablePlainLook()), 10, 3, sty.Profile.NoColor)
+    test.expectEq(out.len().toInt() || 0, 3)?
+    test.expectEq(out.get(0) || "", "idname tag")?
+    test.expectEq(out.get(1) || "", "dde    fff")?
+    test.expectEq(out.get(2) || "", "g hh   i  ")?
+}
+
+test "the table follows the selection and renders selected rows with the look" {
+    let t = table(columns(), tenRows(), 0, 3)
+        |> tableStep(TableMsg.Move(1))
+        |> tableStep(TableMsg.Move(1))
+    let out = tui.render(&tableView(&t, true, &tablePlainLook()), 10, 3, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "idname tag")?
+    test.expectEq(out.get(1) || "", "1 row1 t  ")?
+    test.expectEq(out.get(2) || "", "2 row2 t  ")?
+}
+
+test "an empty table shows its placeholder under the header" {
+    let look = TableLook {
+        header: sty.plain()
+        selected: sty.plain()
+        blurred: sty.plain()
+        empty: "none"
+    }
+    let t = table(columns(), Array.empty[Array[String]](), 0, 2)
+    let out = tui.render(&tableView(&t, true, &look), 8, 2, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "idnamtag")?
+    test.expectEq(out.get(1) || "", "none    ")?
+}
+
+test "a table is one focus stop and hears keys only while focused" {
+    let t = table(columns(), tenRows(), 0, 4)
+    let focused = tableView(&t, true, &tableLook())
+    test.expectEq(tui.focusCount(&focused), 1)?
+    test.expectEq(tui.focusAt(&focused) is Some(0), true)?
+    test.expectEq(tui.dispatch(&focused, key.plain(key.Code.Down)) is Some(TableMsg.Move(1)), true)?
+    let blurred = tableView(&t, false, &tableLook())
+    test.expectEq(tui.focusAt(&blurred) is None, true)?
+    test.expectEq(tui.dispatch(&blurred, key.plain(key.Code.Down)) is None, true)?
+}
