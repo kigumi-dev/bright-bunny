@@ -4,20 +4,16 @@ import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 
 pure fn columns() -> Array[Column] {
-    Array.of[Column](
-        Column {
-            title: "id"
-            width: ColWidth.Fixed(2)
-        },
-        Column {
-            title: "name"
-            width: ColWidth.Grow(1)
-        },
-        Column {
-            title: "tag"
-            width: ColWidth.Fit
-        }
-    )
+    Array.of[Column](Column {
+        title: "id"
+        width: ColWidth.Fixed(2)
+    }, Column {
+        title: "name"
+        width: ColWidth.Grow(1)
+    }, Column {
+        title: "tag"
+        width: ColWidth.Fit
+    })
 }
 
 pure fn tenRows() -> Array[Array[String]] {
@@ -88,11 +84,7 @@ test "the table claims selection keys and leaves tab alone" {
 }
 
 test "the table keeps its header fixed while rows scroll" {
-    let rows = Array.of[Array[String]](
-        Array.of[String]("a", "bb", "c"),
-        Array.of[String]("dd", "e", "fff"),
-        Array.of[String]("g", "hh", "i")
-    )
+    let rows = Array.of[Array[String]](Array.of[String]("a", "bb", "c"), Array.of[String]("dd", "e", "fff"), Array.of[String]("g", "hh", "i"))
     let t = table(columns(), rows, 2, 3)
     let out = tui.render(&tableView(&t, true, &tablePlainLook()), 10, 3, sty.Profile.NoColor)
     test.expectEq(out.len().toInt() || 0, 3)?

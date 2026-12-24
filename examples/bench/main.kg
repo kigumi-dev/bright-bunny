@@ -76,20 +76,16 @@ pure fn inputWidth(cols: Int) -> Int {
 }
 
 pure fn cpuTable(height: Int) -> w.Table {
-    let columns = Array.of[w.Column](
-        w.Column {
-            title: "core"
-            width: w.ColWidth.Fixed(8)
-        },
-        w.Column {
-            title: "usage"
-            width: w.ColWidth.Grow(1)
-        },
-        w.Column {
-            title: "temp"
-            width: w.ColWidth.Fixed(6)
-        }
-    )
+    let columns = Array.of[w.Column](w.Column {
+        title: "core"
+        width: w.ColWidth.Fixed(8)
+    }, w.Column {
+        title: "usage"
+        width: w.ColWidth.Grow(1)
+    }, w.Column {
+        title: "temp"
+        width: w.ColWidth.Fixed(6)
+    })
     let mut rows = Array.empty[Array[String]]()
     for n in 0..8 {
         rows.push(Array.of[String]("cpu${n}", "${(n * 13 + 17) % 100}%", "${38 + n} C"))
@@ -98,16 +94,13 @@ pure fn cpuTable(height: Int) -> w.Table {
 }
 
 pure fn memTable(height: Int) -> w.Table {
-    let columns = Array.of[w.Column](
-        w.Column {
-            title: "bank"
-            width: w.ColWidth.Fixed(10)
-        },
-        w.Column {
-            title: "used"
-            width: w.ColWidth.Grow(1)
-        }
-    )
+    let columns = Array.of[w.Column](w.Column {
+        title: "bank"
+        width: w.ColWidth.Fixed(10)
+    }, w.Column {
+        title: "used"
+        width: w.ColWidth.Grow(1)
+    })
     let mut rows = Array.empty[Array[String]]()
     for n in 0..6 {
         rows.push(Array.of[String]("dimm-${n}", "${(n * 7 + 11) % 32} GiB"))
@@ -116,20 +109,16 @@ pure fn memTable(height: Int) -> w.Table {
 }
 
 pure fn diskTable(height: Int) -> w.Table {
-    let columns = Array.of[w.Column](
-        w.Column {
-            title: "device"
-            width: w.ColWidth.Fixed(10)
-        },
-        w.Column {
-            title: "used"
-            width: w.ColWidth.Grow(1)
-        },
-        w.Column {
-            title: "state"
-            width: w.ColWidth.Fixed(8)
-        }
-    )
+    let columns = Array.of[w.Column](w.Column {
+        title: "device"
+        width: w.ColWidth.Fixed(10)
+    }, w.Column {
+        title: "used"
+        width: w.ColWidth.Grow(1)
+    }, w.Column {
+        title: "state"
+        width: w.ColWidth.Fixed(8)
+    })
     let mut rows = Array.empty[Array[String]]()
     for n in 0..5 {
         rows.push(Array.of[String]("nvme${n}n1", "${(n * 19 + 23) % 90}%", "ok"))
@@ -138,20 +127,16 @@ pure fn diskTable(height: Int) -> w.Table {
 }
 
 pure fn netTable(height: Int) -> w.Table {
-    let columns = Array.of[w.Column](
-        w.Column {
-            title: "iface"
-            width: w.ColWidth.Fixed(10)
-        },
-        w.Column {
-            title: "rx"
-            width: w.ColWidth.Grow(1)
-        },
-        w.Column {
-            title: "tx"
-            width: w.ColWidth.Fixed(10)
-        }
-    )
+    let columns = Array.of[w.Column](w.Column {
+        title: "iface"
+        width: w.ColWidth.Fixed(10)
+    }, w.Column {
+        title: "rx"
+        width: w.ColWidth.Grow(1)
+    }, w.Column {
+        title: "tx"
+        width: w.ColWidth.Fixed(10)
+    })
     let mut rows = Array.empty[Array[String]]()
     for n in 0..4 {
         rows.push(Array.of[String]("eth${n}", "${n * 31} Mb/s", "${n * 17} Mb/s"))
@@ -160,28 +145,22 @@ pure fn netTable(height: Int) -> w.Table {
 }
 
 pure fn procTable(height: Int) -> w.Table {
-    let columns = Array.of[w.Column](
-        w.Column {
-            title: "pid"
-            width: w.ColWidth.Fixed(7)
-        },
-        w.Column {
-            title: "name"
-            width: w.ColWidth.Grow(2)
-        },
-        w.Column {
-            title: "cpu"
-            width: w.ColWidth.Fixed(6)
-        },
-        w.Column {
-            title: "mem"
-            width: w.ColWidth.Fixed(6)
-        },
-        w.Column {
-            title: "state"
-            width: w.ColWidth.Grow(1)
-        }
-    )
+    let columns = Array.of[w.Column](w.Column {
+        title: "pid"
+        width: w.ColWidth.Fixed(7)
+    }, w.Column {
+        title: "name"
+        width: w.ColWidth.Grow(2)
+    }, w.Column {
+        title: "cpu"
+        width: w.ColWidth.Fixed(6)
+    }, w.Column {
+        title: "mem"
+        width: w.ColWidth.Fixed(6)
+    }, w.Column {
+        title: "state"
+        width: w.ColWidth.Grow(1)
+    })
     let mut rows = Array.empty[Array[String]]()
     for n in 0..120 {
         rows.push(Array.of[String]("${1000 + n}", "worker-${n}", "${n % 60}%", "${n % 12}%", "running"))
@@ -356,29 +335,12 @@ pure fn view(m: &Model) -> tui.Node[Msg] {
     let logs: tui.Node[Msg] = tui.mapNode(w.viewportView(&m.logs, false, &viewportLook), (x: w.ViewportMsg) => Msg.Viewport(x))
     let events: tui.Node[Msg] = tui.mapNode(w.listView(&m.events, false, &listLook), (x: w.ListMsg) => Msg.List(x))
     let filter: tui.Node[Msg] = tui.mapNode(w.inputView(&m.filter, true, &inputLook), (x: w.InputMsg) => Msg.Input(x))
-    let top = tui.row(Array.of[tui.Node[Msg]](
-        tui.flex(panel("cpu", cpu, sty.plain().withFg(sty.cyan())), 1),
-        tui.flex(panel("memory", mem, sty.plain().withFg(sty.blue())), 1),
-        tui.flex(panel("disk", disk, sty.plain().withFg(sty.green())), 1),
-        tui.flex(panel("network", net, sty.plain().withFg(sty.yellow())), 1)
-    ))
-    let right = tui.column(Array.of[tui.Node[Msg]](
-        tui.fixed(panel("filter", filter, sty.plain().withFg(sty.green())), 4),
-        tui.flex(panel("logs", logs, sty.plain().withFg(sty.yellow())), 1),
-        tui.fixed(panel("events", events, sty.plain().withFg(sty.magenta())), 8)
-    ))
-    let bottom = tui.row(Array.of[tui.Node[Msg]](
-        tui.flex(panel("processes", procs, sty.plain().withFg(sty.blue())), 2),
-        tui.flex(right, 1)
-    ))
+    let top = tui.row(Array.of[tui.Node[Msg]](tui.flex(panel("cpu", cpu, sty.plain().withFg(sty.cyan())), 1), tui.flex(panel("memory", mem, sty.plain().withFg(sty.blue())), 1), tui.flex(panel("disk", disk, sty.plain().withFg(sty.green())), 1), tui.flex(panel("network", net, sty.plain().withFg(sty.yellow())), 1)))
+    let right = tui.column(Array.of[tui.Node[Msg]](tui.fixed(panel("filter", filter, sty.plain().withFg(sty.green())), 4), tui.flex(panel("logs", logs, sty.plain().withFg(sty.yellow())), 1), tui.fixed(panel("events", events, sty.plain().withFg(sty.magenta())), 8)))
+    let bottom = tui.row(Array.of[tui.Node[Msg]](tui.flex(panel("processes", procs, sty.plain().withFg(sty.blue())), 2), tui.flex(right, 1)))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" hytop-style bench  ${m.cols}x${m.rows}  frame ${m.tick} "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" 8 widgets   50 ms redraw   q quit "), sty.plain().withDim(true))
-    let screen = tui.column(Array.of[tui.Node[Msg]](
-        tui.fixed(title, 1),
-        tui.fixed(top, upperHeight(m.rows)),
-        tui.flex(bottom, 1),
-        tui.fixed(help, 1)
-    ))
+    let screen = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.fixed(top, upperHeight(m.rows)), tui.flex(bottom, 1), tui.fixed(help, 1)))
     screen
         |> tui.onKeyName("q", Msg.Leave)
         |> tui.onKeyName("ctrl+c", Msg.Leave)
@@ -386,10 +348,7 @@ pure fn view(m: &Model) -> tui.Node[Msg] {
 
 pure fn subs(m: &Model) -> tui.Sub[Msg] {
     let _ = m
-    tui.Sub.Subs(Array.of[tui.Sub[Msg]](
-        tui.Sub.Every(50, () => Msg.Tick),
-        tui.Sub.OnResize((cols: Int, rows: Int) => Msg.Resized(cols, rows))
-    ))
+    tui.Sub.Subs(Array.of[tui.Sub[Msg]](tui.Sub.Every(50, () => Msg.Tick), tui.Sub.OnResize((cols: Int, rows: Int) => Msg.Resized(cols, rows))))
 }
 
 fn main(host: os.Host) -> Void! {
