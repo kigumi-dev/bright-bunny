@@ -560,6 +560,8 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             let hit = match event {
                 keys.Event.KeyPress(k) -> dispatchKey(&hs, k)
                 keys.Event.Paste(t) -> dispatchPasted(&hs, t)
+                // No mouse mode is enabled yet, so no reports arrive.
+                keys.Event.Mouse(_) -> None
             }
             if hit is Some(msg) {
                 let Outcome {
