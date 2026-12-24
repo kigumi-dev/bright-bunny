@@ -1,0 +1,253 @@
+import tui from github.com/kigumi-dev/bright-bunny
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+/// A scrollable window over lines, with its top row and viewport height.
+pub type Viewport = {
+    lines Array[String]
+    top Int
+    rows Int
+    follow Bool
+}
+
+/// A viewport movement.
+pub type ViewportMsg =
+    | Up
+    | Down
+    | PageUp
+    | PageDown
+    | Top
+    | Bottom
+    | Follow(Bool)
+
+/// A viewport over `lines` with a window of `rows` rows, starting at the top.
+pub pure fn viewport(lines: Array[String], rows: Int) -> Viewport {
+    Viewport {
+        lines: lines
+        top: 0
+        rows: viewportClampRows(rows)
+        follow: false
+    }
+}
+
+/// The lines in the viewport.
+pub pure fn viewportLines(v: &Viewport) -> &Array[String] {
+    &v.lines
+}
+
+/// The index of the first visible line.
+pub pure fn viewportTop(v: &Viewport) -> Int {
+    v.top
+}
+
+/// The viewport height in rows.
+pub pure fn viewportRows(v: &Viewport) -> Int {
+    v.rows
+}
+
+/// Whether the viewport stays on the last page as lines change.
+pub pure fn viewportFollow(v: &Viewport) -> Bool {
+    v.follow
+}
+
+pure fn viewportClampRows(rows: Int) -> Int {
+    if rows < 0 {
+        0
+    } else {
+        rows
+    }
+}
+
+pure fn viewportMaxTopOf(n: Int, rows: Int) -> Int {
+    if rows <= 0 || n <= rows {
+        0
+    } else {
+        n - rows
+    }
+}
+
+pure fn viewportClampTop(top: Int, maxTop: Int) -> Int {
+    if top < 0 {
+        return 0
+    }
+    if top > maxTop {
+        return maxTop
+    }
+    top
+}
+
+pure fn viewportSettle(n: Int, rows: Int, top: Int, follow: Bool) -> Int {
+    let maxTop = viewportMaxTopOf(n, rows)
+    if follow {
+        return maxTop
+    }
+    viewportClampTop(top, maxTop)
+}
+
+/// Updates the viewport height, keeping the scroll position in range.
+pub pure fn viewportResize(v: Viewport, rows: Int) -> Viewport {
+    let Viewport {
+        lines
+        top
+        rows: oldRows
+        follow
+    } = v
+    let _ = oldRows
+    let r = viewportClampRows(rows)
+    let n = lines.len().toInt() || 0
+    Viewport {
+        lines: lines
+        top: viewportSettle(n, r, top, follow)
+        rows: r
+        follow: follow
+    }
+}
+
+/// Replaces the lines while keeping the scroll position, or the last page
+/// while following.
+pub pure fn viewportWithLines(v: Viewport, lines: Array[String]) -> Viewport {
+    let n = lines.len().toInt() || 0
+    Viewport {
+        lines: lines
+        top: viewportSettle(n, v.rows, v.top, v.follow)
+        rows: v.rows
+        follow: v.follow
+    }
+}
+
+/// Applies one movement message.
+pub pure fn viewportStep(v: Viewport, msg: ViewportMsg) -> Viewport {
+    let Viewport {
+        lines
+        top
+        rows
+        follow
+    } = v
+    let n = lines.len().toInt() || 0
+    let maxTop = viewportMaxTopOf(n, rows)
+    let step = if rows > 0 {
+        rows
+    } else {
+        10
+    }
+    match msg {
+        Up -> Viewport {
+            lines: lines
+            top: viewportClampTop(top - 1, maxTop)
+            rows: rows
+            follow: false
+        }
+        Down -> Viewport {
+            lines: lines
+            top: viewportClampTop(top + 1, maxTop)
+            rows: rows
+            follow: follow
+        }
+        PageUp -> Viewport {
+            lines: lines
+            top: viewportClampTop(top - step, maxTop)
+            rows: rows
+            follow: false
+        }
+        PageDown -> Viewport {
+            lines: lines
+            top: viewportClampTop(top + step, maxTop)
+            rows: rows
+            follow: follow
+        }
+        Top -> Viewport {
+            lines: lines
+            top: 0
+            rows: rows
+            follow: false
+        }
+        Bottom -> Viewport {
+            lines: lines
+            top: maxTop
+            rows: rows
+            follow: true
+        }
+        Follow(on) -> Viewport {
+            lines: lines
+            top: if on {
+                maxTop
+            } else {
+                viewportClampTop(top, maxTop)
+            }
+            rows: rows
+            follow: on
+        }
+    }
+}
+
+/// Claims scrolling keys, leaving tab and enter to the app.
+pub pure fn viewportKey(k: key.Key) -> ViewportMsg? {
+    if k.ctrl || k.alt {
+        return None
+    }
+    match k.code {
+        key.Code.Up -> Some(ViewportMsg.Up)
+        key.Code.Down -> Some(ViewportMsg.Down)
+        key.Code.Rune(c) -> if c == 'k' {
+            Some(ViewportMsg.Up)
+        } else if c == 'j' {
+            Some(ViewportMsg.Down)
+        } else {
+            None
+        }
+        key.Code.PageUp -> Some(ViewportMsg.PageUp)
+        key.Code.PageDown -> Some(ViewportMsg.PageDown)
+        key.Code.Home -> Some(ViewportMsg.Top)
+        key.Code.End -> Some(ViewportMsg.Bottom)
+        _ -> None
+    }
+}
+
+/// How a viewport draws its focused and blurred lines, and its empty state.
+pub type ViewportLook = {
+    pub focused sty.Style
+    pub blurred sty.Style
+    pub empty String
+}
+
+/// The default viewport appearance.
+pub pure fn viewportLook() -> ViewportLook {
+    ViewportLook {
+        focused: sty.plain()
+        blurred: sty.plain().withDim(true)
+        empty: ""
+    }
+}
+
+/// The viewport as a view. Only the visible rows are built.
+pub pure fn viewportView(v: &Viewport, on: Bool, look: &ViewportLook) -> tui.Node[ViewportMsg] {
+    let rows = v.rows
+    if rows <= 0 {
+        return tui.column(Array.empty[tui.Node[ViewportMsg]]())
+    }
+    let n = v.lines.len().toInt() || 0
+    let top = viewportSettle(n, rows, v.top, v.follow)
+    let paint = if on {
+        look.focused
+    } else {
+        look.blurred
+    }
+    let mut kids = Array.empty[tui.Node[ViewportMsg]]()
+    for i in 0..rows {
+        let idx = top + i
+        let row: tui.Node[ViewportMsg] = if n == 0 {
+            if i == 0 {
+                tui.styled(tui.Node.Text(look.empty.concat("")), look.blurred)
+            } else {
+                tui.Node.Text("")
+            }
+        } else if idx < n {
+            let line = v.lines.get(idx.toUsize() || 0) || ""
+            tui.styled(tui.Node.Text(line.concat("")), paint)
+        } else {
+            tui.Node.Text("")
+        }
+        kids.push(tui.fixed(row, 1))
+    }
+    tui.focus(tui.onKey(tui.column(kids), viewportKey), on)
+}

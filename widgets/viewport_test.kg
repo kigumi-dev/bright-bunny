@@ -1,0 +1,113 @@
+import test from std/test
+import tui from github.com/kigumi-dev/bright-bunny
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+pure fn tenLines() -> Array[String] {
+    let mut out = Array.empty[String]()
+    for n in 0..10 {
+        out.push("line${n}")
+    }
+    out
+}
+
+pure fn viewportPlainLook() -> ViewportLook {
+    ViewportLook {
+        focused: sty.plain()
+        blurred: sty.plain()
+        empty: ""
+    }
+}
+
+test "a new viewport starts at the top with clamped rows" {
+    let v = viewport(tenLines(), 3)
+    test.expectEq(viewportTop(&v), 0)?
+    test.expectEq(viewportRows(&v), 3)?
+    test.expectEq(viewportFollow(&v), false)?
+    test.expectEq(viewportLines(&v).len().toInt() || 0, 10)?
+    test.expectEq(viewportRows(&viewport(tenLines(), -2)), 0)?
+}
+
+test "moving the viewport stops at both ends" {
+    let start = viewport(tenLines(), 3)
+    test.expectEq(viewportTop(&viewportStep(start, ViewportMsg.Up)), 0)?
+    let down = viewportStep(viewport(tenLines(), 3), ViewportMsg.Down)
+    test.expectEq(viewportTop(&down), 1)?
+    let paged = viewportStep(down, ViewportMsg.PageDown)
+    test.expectEq(viewportTop(&paged), 4)?
+    let bottom = viewportStep(paged, ViewportMsg.Bottom)
+    test.expectEq(viewportTop(&bottom), 7)?
+    test.expectEq(viewportTop(&viewportStep(viewportStep(viewport(tenLines(), 3), ViewportMsg.Bottom), ViewportMsg.Down)), 7)?
+    let up = viewportStep(viewportStep(viewport(tenLines(), 3), ViewportMsg.Bottom), ViewportMsg.PageUp)
+    test.expectEq(viewportTop(&up), 4)?
+    test.expectEq(viewportTop(&viewportStep(up, ViewportMsg.Top)), 0)?
+}
+
+test "follow pins the last page across content and height changes" {
+    let v = viewport(tenLines(), 3)
+        |> viewportStep(ViewportMsg.Follow(true))
+        |> viewportStep(ViewportMsg.Bottom)
+    test.expectEq(viewportTop(&v), 7)?
+    test.expectEq(viewportFollow(&v), true)?
+    let resized = viewportResize(v, 5)
+    test.expectEq(viewportTop(&resized), 5)?
+    let mut more = tenLines()
+    more.push("line10")
+    more.push("line11")
+    let grown = viewportWithLines(resized, more)
+    test.expectEq(viewportTop(&grown), 7)?
+    let away = viewportStep(grown, ViewportMsg.Up)
+    test.expectEq(viewportTop(&away), 6)?
+    test.expectEq(viewportFollow(&away), false)?
+    let stopped = viewportStep(away, ViewportMsg.Follow(false))
+    test.expectEq(viewportFollow(&stopped), false)?
+    test.expectEq(viewportTop(&stopped), 6)?
+    let back = viewportStep(stopped, ViewportMsg.Follow(true))
+    test.expectEq(viewportTop(&back), 7)?
+    test.expectEq(viewportFollow(&back), true)?
+}
+
+test "the viewport claims scrolling keys but leaves tab and enter" {
+    test.expectEq(viewportKey(key.plain(key.Code.Up)) is Some(ViewportMsg.Up), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.Down)) is Some(ViewportMsg.Down), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.PageUp)) is Some(ViewportMsg.PageUp), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.PageDown)) is Some(ViewportMsg.PageDown), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.Home)) is Some(ViewportMsg.Top), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.End)) is Some(ViewportMsg.Bottom), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.Rune('j'))) is Some(ViewportMsg.Down), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.Rune('k'))) is Some(ViewportMsg.Up), true)?
+    test.expectEq(viewportKey(key.plain(key.Code.Tab)) is None, true)?
+    test.expectEq(viewportKey(key.plain(key.Code.Enter)) is None, true)?
+    test.expectEq(viewportKey(key.withCtrl(key.Code.Down)) is None, true)?
+}
+
+test "the viewport draws only its visible rows" {
+    let v = viewport(Array.of[String]("a", "b", "c", "d"), 2)
+        |> viewportStep(ViewportMsg.Down)
+    let out = tui.render(&viewportView(&v, true, &viewportPlainLook()), 3, 2, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "b  ")?
+    test.expectEq(out.get(1) || "", "c  ")?
+}
+
+test "an empty viewport shows its placeholder and pads rows" {
+    let look = ViewportLook {
+        focused: sty.plain()
+        blurred: sty.plain()
+        empty: "none"
+    }
+    let v = viewport(Array.empty[String](), 2)
+    let out = tui.render(&viewportView(&v, true, &look), 6, 2, sty.Profile.NoColor)
+    test.expectEq(out.get(0) || "", "none  ")?
+    test.expectEq(out.get(1) || "", "      ")?
+}
+
+test "a viewport is one focus stop and hears keys only while focused" {
+    let v = viewport(tenLines(), 3)
+    let focused = viewportView(&v, true, &viewportLook())
+    test.expectEq(tui.focusCount(&focused), 1)?
+    test.expectEq(tui.focusAt(&focused) is Some(0), true)?
+    test.expectEq(tui.dispatch(&focused, key.plain(key.Code.Down)) is Some(ViewportMsg.Down), true)?
+    let blurred = viewportView(&v, false, &viewportLook())
+    test.expectEq(tui.focusAt(&blurred) is None, true)?
+    test.expectEq(tui.dispatch(&blurred, key.plain(key.Code.Down)) is None, true)?
+}
