@@ -17,37 +17,37 @@ pure fn plainLook() -> ListLook {
 }
 
 test "a new list clamps the selection" {
-    test.expectEq(list(Array.of[String]("a", "b", "c"), 9, 3).at, 2)?
-    test.expectEq(list(Array.of[String]("a", "b", "c"), -4, 3).at, 0)?
-    test.expectEq(list(Array.empty[String](), 5, 3).at, 0)?
+    test.expectEq(listAt(&list(Array.of[String]("a", "b", "c"), 9, 3)), 2)?
+    test.expectEq(listAt(&list(Array.of[String]("a", "b", "c"), -4, 3)), 0)?
+    test.expectEq(listAt(&list(Array.empty[String](), 5, 3)), 0)?
 }
 
 test "moving the selection stops at both ends" {
     let l = sample()
         |> listStep(ListMsg.Move(-1))
-    test.expectEq(l.at, 0)?
+    test.expectEq(listAt(&l), 0)?
     let low = l
         |> listStep(ListMsg.Move(1))
         |> listStep(ListMsg.Move(1))
         |> listStep(ListMsg.Move(1))
-    test.expectEq(low.at, 2)?
+    test.expectEq(listAt(&low), 2)?
 }
 
 test "the edge messages jump to the first and last row" {
     let back = sample()
         |> listStep(ListMsg.Move(2))
         |> listStep(ListMsg.ToEdge(false))
-    test.expectEq(back.at, 0)?
+    test.expectEq(listAt(&back), 0)?
     let end = back
         |> listStep(ListMsg.ToEdge(true))
-    test.expectEq(end.at, 2)?
+    test.expectEq(listAt(&end), 2)?
 }
 
 test "an empty list stays at zero through every message" {
     let empty = list(Array.empty[String](), 3, 3)
         |> listStep(ListMsg.Move(1))
         |> listStep(ListMsg.ToEdge(true))
-    test.expectEq(empty.at, 0)?
+    test.expectEq(listAt(&empty), 0)?
 }
 
 test "the list claims selection, paging, home/end and j/k" {
@@ -88,8 +88,8 @@ test "moving past the window scrolls only as far as needed" {
         |> listStep(ListMsg.Move(1))
         |> listStep(ListMsg.Move(1))
         |> listStep(ListMsg.Move(1))
-    test.expectEq(l.at, 3)?
-    test.expectEq(l.top, 1)?
+    test.expectEq(listAt(&l), 3)?
+    test.expectEq(listTop(&l), 1)?
     let lines = tui.render(&listView(&l, true, &plainLook()), 10, 3, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "  item1   ")?
     test.expectEq(lines.get(2) || "", "> item3   ")?
@@ -98,8 +98,8 @@ test "moving past the window scrolls only as far as needed" {
 test "PageDown moves a viewport at a time" {
     let l = list(tenListItems(), 0, 3)
         |> listStep(ListMsg.Page(1))
-    test.expectEq(l.at, 3)?
-    test.expectEq(l.top, 3)?
+    test.expectEq(listAt(&l), 3)?
+    test.expectEq(listTop(&l), 3)?
     let lines = tui.render(&listView(&l, true, &plainLook()), 10, 3, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "> item3   ")?
     test.expectEq(lines.get(2) || "", "  item5   ")?
@@ -108,8 +108,8 @@ test "PageDown moves a viewport at a time" {
 test "resizing the viewport keeps the selection visible" {
     let l = list(tenListItems(), 6, 3)
         |> listResize(8)
-    test.expectEq(l.rows, 8)?
-    test.expectEq(l.top, 2)?
+    test.expectEq(listRows(&l), 8)?
+    test.expectEq(listTop(&l), 2)?
 }
 
 test "the window keeps the selected row visible" {
@@ -167,8 +167,16 @@ test "moving down after scrolling back keeps the window" {
         |> listStep(ListMsg.Move(20))
         |> listStep(ListMsg.Move(-15))
         |> listStep(ListMsg.Move(1))
-    test.expectEq(l.at, 6)?
-    test.expectEq(l.top, 5)?
+    test.expectEq(listAt(&l), 6)?
+    test.expectEq(listTop(&l), 5)?
     let lines = tui.render(&listView(&l, false, &plainLook()), 8, 5, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "  i5    ")?
+}
+
+test "the accessors read the model and the selected item" {
+    let l = list(Array.of[String]("a", "b", "c"), 1, 2)
+    test.expectEq(listItems(&l).len().toInt() || 0, 3)?
+    test.expectEq(listRows(&l), 2)?
+    test.expectEq(listSelected(&l), Some("b"))?
+    test.expectEq(listSelected(&list(Array.empty[String](), 0, 2)) is None, true)?
 }

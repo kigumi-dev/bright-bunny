@@ -12,6 +12,10 @@ pure fn typed(i: Input, s: String) -> Input {
     out
 }
 
+pure fn sized(i: &Input, cells: Int) -> Input {
+    inputWith(inputText(i), inputCaret(i), cells)
+}
+
 pure fn pressed(i: Input, k: key.Key) -> Input {
     if inputKey(k) is Some(m) {
         return inputStep(i, m)
@@ -39,13 +43,13 @@ pure fn named(code: key.Code) -> key.Key {
 
 test "a new field puts the caret after its text" {
     let i = input("abc")
-    test.expectEq(i.caret, 3)?
+    test.expectEq(inputCaret(&i), 3)?
     test.expectEq(caretCol(&i), 3)?
 }
 
 test "the caret counts clusters, not scalars" {
     let i = input("a\u{3042}\u{1f469}\u{200d}\u{1f467}")
-    test.expectEq(i.caret, 3)?
+    test.expectEq(inputCaret(&i), 3)?
     // One narrow, one wide, one emoji: 1 + 2 + 2.
     test.expectEq(caretCol(&i), 5)?
 }
@@ -57,94 +61,94 @@ test "a cluster typed one scalar at a time stays one cluster" {
         |> inputStep(InputMsg.Put("\u{1f469}"))
         |> inputStep(InputMsg.Put("\u{200d}"))
         |> inputStep(InputMsg.Put("\u{1f467}"))
-    test.expectEq(i.caret, 2)?
+    test.expectEq(inputCaret(&i), 2)?
     test.expectEq(caretCol(&i), 3)?
-    test.expectEq(clusters(&i.text).len().toInt() || 0, 2)?
+    test.expectEq(clusters(&inputText(&i)).len().toInt() || 0, 2)?
 }
 
 test "a combining mark joins the letter before it" {
     let i = input("e")
         |> inputStep(InputMsg.Put("\u{301}"))
-    test.expectEq(i.caret, 1)?
+    test.expectEq(inputCaret(&i), 1)?
     test.expectEq(caretCol(&i), 1)?
 }
 
 test "a paste inserts every cluster it holds" {
     let i = input("")
         |> inputStep(InputMsg.Put("abcd"))
-    test.expectEq(i.caret, 4)?
+    test.expectEq(inputCaret(&i), 4)?
     test.expectEq(caretCol(&i), 4)?
-    test.expectEq(i.text, "abcd")?
+    test.expectEq(inputText(&i), "abcd")?
 }
 
 test "backspace removes one cluster, not one byte" {
     let i = input("a\u{1f469}\u{200d}\u{1f467}")
         |> inputStep(InputMsg.Erase)
-    test.expectEq(i.text, "a")?
-    test.expectEq(i.caret, 1)?
+    test.expectEq(inputText(&i), "a")?
+    test.expectEq(inputCaret(&i), 1)?
 }
 
 test "backspace at the start changes nothing" {
     let i = input("ab")
         |> inputStep(InputMsg.ToEdge(false))
         |> inputStep(InputMsg.Erase)
-    test.expectEq(i.text, "ab")?
-    test.expectEq(i.caret, 0)?
+    test.expectEq(inputText(&i), "ab")?
+    test.expectEq(inputCaret(&i), 0)?
 }
 
 test "delete removes the cluster under the caret" {
     let i = input("a\u{3042}b")
         |> inputStep(InputMsg.Nudge(-2))
         |> inputStep(InputMsg.Delete)
-    test.expectEq(i.text, "ab")?
-    test.expectEq(i.caret, 1)?
+    test.expectEq(inputText(&i), "ab")?
+    test.expectEq(inputCaret(&i), 1)?
 }
 
 test "delete at the end changes nothing" {
     let i = input("ab")
         |> inputStep(InputMsg.Delete)
-    test.expectEq(i.text, "ab")?
+    test.expectEq(inputText(&i), "ab")?
 }
 
 test "typing happens at the caret, not the end" {
     let i = input("ac")
         |> inputStep(InputMsg.Nudge(-1))
         |> inputStep(InputMsg.Put("b"))
-    test.expectEq(i.text, "abc")?
-    test.expectEq(i.caret, 2)?
+    test.expectEq(inputText(&i), "abc")?
+    test.expectEq(inputCaret(&i), 2)?
 }
 
 test "the caret cannot leave the text" {
     let i = input("ab")
         |> inputStep(InputMsg.Nudge(-9))
-    test.expectEq(i.caret, 0)?
+    test.expectEq(inputCaret(&i), 0)?
     let j = inputStep(i, InputMsg.Nudge(99))
-    test.expectEq(j.caret, 2)?
+    test.expectEq(inputCaret(&j), 2)?
 }
 
 test "home and end reach both edges" {
     let i = input("abc")
         |> inputStep(InputMsg.ToEdge(false))
-    test.expectEq(i.caret, 0)?
-    test.expectEq(inputStep(i, InputMsg.ToEdge(true)).caret, 3)?
+    test.expectEq(inputCaret(&i), 0)?
+    test.expectEq(inputCaret(&inputStep(i, InputMsg.ToEdge(true))), 3)?
 }
 
 test "wipe empties the field" {
     let i = input("abc")
         |> inputStep(InputMsg.Wipe)
-    test.expectEq(i.text, "")?
-    test.expectEq(i.caret, 0)?
+    test.expectEq(inputText(&i), "")?
+    test.expectEq(inputCaret(&i), 0)?
 }
 
 test "a key becomes the edit it stands for" {
     let i = pressed(input(""), rune('z'))
-    test.expectEq(i.text, "z")?
+    test.expectEq(inputText(&i), "z")?
     let j = pressed(i, named(key.Code.Backspace))
-    test.expectEq(j.text, "")?
+    test.expectEq(inputText(&j), "")?
 }
 
 test "space types a space" {
-    test.expectEq(pressed(input(""), named(key.Code.Space)).text, " ")?
+    test.expectEq(inputText(&pressed(input(""), named(key.Code.Space))), " ")?
 }
 
 test "ctrl+u deletes before the caret, not the whole line" {
@@ -156,10 +160,10 @@ test "ctrl+u deletes before the caret, not the whole line" {
     }
     let mid = input("abcd") |> inputStep(InputMsg.Nudge(-2))
     let after = pressed(mid, w)
-    test.expectEq(after.text, "cd")?
-    test.expectEq(after.caret, 0)?
+    test.expectEq(inputText(&after), "cd")?
+    test.expectEq(inputCaret(&after), 0)?
     let end = pressed(input("abc"), w)
-    test.expectEq(end.text, "")?
+    test.expectEq(inputText(&end), "")?
     let c = key.Key {
         code: key.Code.Rune('c')
         ctrl: true
@@ -172,21 +176,21 @@ test "ctrl+u deletes before the caret, not the whole line" {
 test "ctrl+a/e/k/w and word motion edit around the caret" {
     let base = input("one two three")
     let beforeWord = pressed(base, ctrlRune('w'))
-    test.expectEq(beforeWord.text, "one two ")?
-    test.expectEq(beforeWord.caret, 8)?
+    test.expectEq(inputText(&beforeWord), "one two ")?
+    test.expectEq(inputCaret(&beforeWord), 8)?
     let home = pressed(base, ctrlRune('a'))
-    test.expectEq(home.caret, 0)?
+    test.expectEq(inputCaret(&home), 0)?
     let end = pressed(home, ctrlRune('e'))
-    test.expectEq(end.caret, 13)?
+    test.expectEq(inputCaret(&end), 13)?
     let afterFirst = input("abc def") |> inputStep(InputMsg.ToEdge(false))
     let cut = pressed(afterFirst, ctrlRune('k'))
-    test.expectEq(cut.text, "")?
+    test.expectEq(inputText(&cut), "")?
     let mid = pressed(input("one two three"), ctrlRune('a'))
         |> inputStep(InputMsg.Nudge(2))
         |> inputStep(InputMsg.MoveWord(1))
-    test.expectEq(pressed(mid, ctrlRune('k')).text, "one")?
+    test.expectEq(inputText(&pressed(mid, ctrlRune('k'))), "one")?
     let backward = input("one two") |> inputStep(InputMsg.MoveWord(-1))
-    test.expectEq(backward.caret, 4)?
+    test.expectEq(inputCaret(&backward), 4)?
     let altB = key.Key {
         code: key.Code.Rune('b')
         ctrl: false
@@ -209,24 +213,24 @@ pure fn ctrlRune(c: Char) -> key.Key {
 
 test "a paste keeps a field one line and drops escapes" {
     let i = inputStep(input(""), InputMsg.Paste("ab\ncd"))
-    test.expectEq(i.text, "ab cd")?
-    test.expectEq(i.caret, 5)?
+    test.expectEq(inputText(&i), "ab cd")?
+    test.expectEq(inputCaret(&i), 5)?
     test.expectEq(caretCol(&i), 5)?
     let escaped = inputStep(input(""), InputMsg.Paste("x\u{1b}[2Jy"))
-    test.expectEq(escaped.text.contains("\u{1b}"), false)?
-    let lines = tui.render(&inputView(&escaped, true, 10, &inputLook()), 10, 1, sty.Profile.NoColor)
+    test.expectEq(inputText(&escaped).contains("\u{1b}"), false)?
+    let lines = tui.render(&inputView(&sized(&escaped, 10), true, &inputLook()), 10, 1, sty.Profile.NoColor)
     test.expectEq((lines.get(0) || "").contains("\u{1b}"), false)?
 }
 
 test "Put preserves raw bytes for multiline editors" {
     let i = inputStep(input(""), InputMsg.Put("ab\ncd"))
-    test.expectEq(i.text, "ab\ncd")?
-    test.expectEq(i.caret, 5)?
+    test.expectEq(inputText(&i), "ab\ncd")?
+    test.expectEq(inputCaret(&i), 5)?
 }
 
 test "a wide cluster at the window edge keeps the caret aligned" {
     let i = input("abc\u{4e16}def")
-    let v = inputView(&i, true, 5, &inputLook())
+    let v = inputView(&sized(&i, 5), true, &inputLook())
     let out = tui.render(&v, 5, 1, sty.Profile.NoColor)
     test.expectEq(out.get(0) || "", "def  ")?
     test.expectEq(tui.cursorOf(&v, 5, 1) is Some(tui.Spot {
@@ -238,7 +242,7 @@ test "a wide cluster at the window edge keeps the caret aligned" {
 test "a one-cell field keeps the caret at its start visible" {
     let i = input("abc")
         |> inputStep(InputMsg.ToEdge(false))
-    let v = inputView(&i, true, 1, &inputLook())
+    let v = inputView(&sized(&i, 1), true, &inputLook())
     let out = tui.render(&v, 1, 1, sty.Profile.NoColor)
     test.expectEq(out.get(0) || "", "a")?
     test.expectEq(tui.cursorOf(&v, 1, 1) is Some(tui.Spot {
@@ -248,11 +252,8 @@ test "a one-cell field keeps the caret at its start visible" {
 }
 
 test "a mid-line caret keeps text on its right visible" {
-    let i = Input {
-        text: "abcdefghijklmnop"
-        caret: 10
-    }
-    let v = inputView(&i, true, 5, &inputLook())
+    let i = inputWith("abcdefghijklmnop", 10, 5)
+    let v = inputView(&sized(&i, 5), true, &inputLook())
     let out = tui.render(&v, 5, 1, sty.Profile.NoColor)
     test.expectEq(out.get(0) || "", "hijkl")?
     test.expectEq(tui.cursorOf(&v, 5, 1) is Some(tui.Spot {
@@ -277,14 +278,14 @@ test "an alt chord is not claimed" {
 
 test "the view is exactly as wide as it was asked for" {
     let i = input("abc")
-    let n = inputView(&i, true, 10, &inputLook())
+    let n = inputView(&sized(&i, 10), true, &inputLook())
     let lines = tui.render(&n, 10, 1, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "abc       ")?
 }
 
 test "a line longer than the field scrolls to keep the caret visible" {
     let i = input("abcdefghij")
-    let n = inputView(&i, true, 4, &inputLook())
+    let n = inputView(&sized(&i, 4), true, &inputLook())
     let lines = tui.render(&n, 4, 1, sty.Profile.NoColor)
     // The caret sits after "j", so the window ends one past it.
     test.expectEq(lines.get(0) || "", "hij ")?
@@ -297,7 +298,7 @@ test "a line longer than the field scrolls to keep the caret visible" {
 test "scrolling back to the start shows the head of the line again" {
     let i = input("abcdefghij")
         |> inputStep(InputMsg.ToEdge(false))
-    let n = inputView(&i, true, 4, &inputLook())
+    let n = inputView(&sized(&i, 4), true, &inputLook())
     test.expectEq(tui.render(&n, 4, 1, sty.Profile.NoColor).get(0) || "", "abcd")?
     test.expectEq(tui.cursorOf(&n, 4, 1) is Some(tui.Spot {
         col: 0
@@ -309,7 +310,7 @@ test "the caret lands past a wide cluster, not inside it" {
     let i = input("\u{3042}b")
         |> inputStep(InputMsg.ToEdge(false))
         |> inputStep(InputMsg.Nudge(1))
-    let n = inputView(&i, true, 6, &inputLook())
+    let n = inputView(&sized(&i, 6), true, &inputLook())
     test.expectEq(tui.cursorOf(&n, 6, 1) is Some(tui.Spot {
         col: 2
         row: 0
@@ -323,28 +324,106 @@ test "an unfocused field shows its placeholder and parks no caret" {
         blurred: sty.plain()
     }
     let i = input("")
-    let n = inputView(&i, false, 8, &l)
+    let n = inputView(&sized(&i, 8), false, &l)
     test.expectEq(tui.render(&n, 8, 1, sty.Profile.NoColor).get(0) || "", "name    ")?
     test.expectEq(tui.cursorOf(&n, 8, 1) is None, true)?
 }
 
 test "an unfocused field hears nothing" {
     let i = input("")
-    let n = inputView(&i, false, 8, &inputLook())
+    let n = inputView(&sized(&i, 8), false, &inputLook())
     test.expectEq(tui.dispatch(&n, rune('z')) is None, true)?
-    test.expectEq(tui.dispatchPaste(&inputView(&i, false, 8, &inputLook()), "z") is None, true)?
+    test.expectEq(tui.dispatchPaste(&inputView(&sized(&i, 8), false, &inputLook()), "z") is None, true)?
 }
 
 test "a focused field hears a key and a paste" {
     let i = input("")
-    let n = inputView(&i, true, 8, &inputLook())
+    let n = inputView(&sized(&i, 8), true, &inputLook())
     test.expectEq(tui.dispatch(&n, rune('z')) is Some(InputMsg.Put("z")), true)?
-    test.expectEq(tui.dispatchPaste(&inputView(&i, true, 8, &inputLook()), "hi") is Some(InputMsg.Paste("hi")), true)?
+    test.expectEq(tui.dispatchPaste(&inputView(&sized(&i, 8), true, &inputLook()), "hi") is Some(InputMsg.Paste("hi")), true)?
 }
 
 test "a field is one stop of the focus ring" {
     let i = input("")
-    test.expectEq(tui.focusCount(&inputView(&i, true, 8, &inputLook())), 1)?
-    test.expectEq(tui.focusAt(&inputView(&i, true, 8, &inputLook())) is Some(0), true)?
-    test.expectEq(tui.focusAt(&inputView(&i, false, 8, &inputLook())) is None, true)?
+    test.expectEq(tui.focusCount(&inputView(&sized(&i, 8), true, &inputLook())), 1)?
+    test.expectEq(tui.focusAt(&inputView(&sized(&i, 8), true, &inputLook())) is Some(0), true)?
+    test.expectEq(tui.focusAt(&inputView(&sized(&i, 8), false, &inputLook())) is None, true)?
+}
+
+pure fn lineOf(i: &Input) -> String {
+    let n = inputView(i, true, &inputLook())
+    tui.render(&n, inputWidth(i), 1, sty.Profile.NoColor).get(0) || ""
+}
+
+pure fn colOf(i: &Input) -> Int {
+    let n = inputView(i, true, &inputLook())
+    if tui.cursorOf(&n, inputWidth(i), 1) is Some(spot) {
+        return spot.col
+    }
+    -1
+}
+
+test "stepping the caret left inside the window leaves the window still" {
+    let end = inputWith("abcdefghij", 10, 4)
+    test.expectEq(lineOf(&end), "hij ")?
+    let back = end
+        |> inputStep(InputMsg.Nudge(-1))
+        |> inputStep(InputMsg.Nudge(-1))
+    test.expectEq(lineOf(&back), "hij ")?
+    test.expectEq(colOf(&back), 1)?
+}
+
+test "scrolling right then back left moves the window only when the caret leaves it" {
+    let mut i = inputWith("abcdefghij", 0, 4)
+    test.expectEq(lineOf(&i), "abcd")?
+    for _ in 0..6 {
+        i = inputStep(i, InputMsg.Nudge(1))
+    }
+    test.expectEq(lineOf(&i), "efgh")?
+    test.expectEq(colOf(&i), 2)?
+    i = inputStep(i, InputMsg.Nudge(-1))
+    test.expectEq(lineOf(&i), "efgh")?
+    test.expectEq(colOf(&i), 1)?
+    i = inputStep(i, InputMsg.Nudge(-1))
+    test.expectEq(lineOf(&i), "efgh")?
+    test.expectEq(colOf(&i), 0)?
+    i = inputStep(i, InputMsg.Nudge(-1))
+    test.expectEq(lineOf(&i), "defg")?
+    test.expectEq(colOf(&i), 0)?
+}
+
+test "resizing keeps the caret visible" {
+    let wide = inputWith("abcdefghij", 10, 12)
+    test.expectEq(lineOf(&wide), "abcdefghij  ")?
+    let narrow = inputResize(wide, 4)
+    test.expectEq(inputWidth(&narrow), 4)?
+    test.expectEq(inputCaret(&narrow), 10)?
+    test.expectEq(lineOf(&narrow), "hij ")?
+    test.expectEq(colOf(&narrow), 3)?
+    let again = inputResize(narrow, 12)
+    test.expectEq(lineOf(&again), "abcdefghij  ")?
+}
+
+test "a wide cluster at the right edge is not split and the caret stays on it" {
+    let i = inputWith("ab\u{4e16}cd", 2, 4)
+    test.expectEq(lineOf(&i), "ab\u{4e16}")?
+    test.expectEq(colOf(&i), 2)?
+    let j = inputStep(i, InputMsg.Nudge(1))
+    test.expectEq(lineOf(&j), "\u{4e16}cd")?
+    test.expectEq(colOf(&j), 2)?
+}
+
+test "editing keeps the window valid after the text shrinks" {
+    let i = inputWith("abcdefghij", 10, 4)
+        |> inputStep(InputMsg.DeleteBefore)
+    test.expectEq(lineOf(&i), "    ")?
+    test.expectEq(inputCaret(&i), 0)?
+}
+
+test "the text and caret are read through accessors" {
+    let i = inputWith("abc", 99, 7)
+    test.expectEq(inputText(&i), "abc")?
+    test.expectEq(inputCaret(&i), 3)?
+    test.expectEq(inputWidth(&i), 7)?
+    test.expectEq(inputWidth(&input("abc")), 0)?
 }

@@ -72,19 +72,14 @@ pure fn look(hint: String) -> w.InputLook {
     }
 }
 
-pure fn copyInput(i: &w.Input) -> w.Input {
-    w.Input {
-        text: i.text.concat("")
-        caret: i.caret
-    }
-}
-
 pure fn field(i: &w.Input, label: String, hint: String, at: Int, on: Bool) -> tui.Node[Msg] {
-    let value = copyInput(i)
     let appearance = look(hint)
+    let content = w.inputText(i)
+    let caret = w.inputCaret(i)
     let input: tui.Node[Msg] = tui.sized((cols: Int, rows: Int) => {
         let _ = rows
-        tui.mapNode(w.inputView(&value, on, cols, &appearance), (x: w.InputMsg) => Msg.Edit(at, x))
+        let value = w.inputWith(content.concat(""), caret, cols)
+        tui.mapNode(w.inputView(&value, on, &appearance), (x: w.InputMsg) => Msg.Edit(at, x))
     })
     tui.row(Array.of[tui.Node[Msg]](tui.fixed(tui.Node.Text(" ${label}"), 7), tui.flex(input, 1)))
 }

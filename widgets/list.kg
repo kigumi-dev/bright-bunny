@@ -6,10 +6,10 @@ import sty from github.com/kigumi-dev/exp/style
 /// A single-column list, its selected row, the window top, and the viewport
 /// height. The height lives here so `listStep` and `listView` use one value.
 pub type List = {
-    pub items Array[String]
-    pub at Int
-    pub top Int
-    pub rows Int
+    items Array[String]
+    at Int
+    top Int
+    rows Int
 }
 
 /// A selection change.
@@ -37,6 +37,34 @@ pub pure fn list(items: Array[String], at: Int, rows: Int) -> List {
         top: follow(n, at2, 0, r)
         rows: r
     }
+}
+
+/// The items of the list.
+pub pure fn listItems(l: &List) -> &Array[String] {
+    &l.items
+}
+
+/// The index of the selected row.
+pub pure fn listAt(l: &List) -> Int {
+    l.at
+}
+
+/// The index of the first visible row.
+pub pure fn listTop(l: &List) -> Int {
+    l.top
+}
+
+/// The viewport height in rows.
+pub pure fn listRows(l: &List) -> Int {
+    l.rows
+}
+
+/// A copy of the selected item, or None for an empty list.
+pub pure fn listSelected(l: &List) -> String? {
+    if l.items.get(l.at.toUsize() || 0) is Some(s) {
+        return Some(s.concat(""))
+    }
+    None
 }
 
 /// Updates the viewport height while keeping the selection visible.
