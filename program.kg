@@ -83,6 +83,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
         row: 0
     }
     let mut view = (app.view)(&model)
+    let mut hs = handlers(&view, size.cols, size.rows)
     let mut pending = "".toBytes()
     let mut pendingAt: i64 = -1
     let mut holdingEscape = false
@@ -197,6 +198,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
 
         if dirty {
             view = (app.view)(&model)
+            hs = handlers(&view, size.cols, size.rows)
             let Frame {
                 lines: nextFrame
                 wrote: wrote
@@ -261,8 +263,8 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
                 break
             }
             let hit = match event {
-                keys.Event.KeyPress(k) -> dispatchAt(&view, k, size.cols, size.rows)
-                keys.Event.Paste(t) -> dispatchPasteAt(&view, t, size.cols, size.rows)
+                keys.Event.KeyPress(k) -> dispatchKey(&hs, k)
+                keys.Event.Paste(t) -> dispatchPasted(&hs, t)
             }
             if hit is Some(msg) {
                 let Outcome {
@@ -277,6 +279,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
                 fx.appendAll(nextEffects)
                 dirty = true
                 view = (app.view)(&model)
+                hs = handlers(&view, size.cols, size.rows)
             }
         }
 

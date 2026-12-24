@@ -1,0 +1,278 @@
+import alloc from std/alloc
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+const fallbackCols: Int = 80
+const fallbackRows: Int = 24
+
+/// The key and paste handlers of one view, in the order input tries them:
+/// handlers under a focused stop first, then the rest, each in view order.
+/// The runtime builds it once per view and reuses it for every key until the
+/// view changes.
+pub type Handlers[M] = {
+    focusedKeys Array[KeyEntry[M]]
+    otherKeys Array[KeyEntry[M]]
+    focusedPastes Array[pure fn(String) -> M?]
+    otherPastes Array[pure fn(String) -> M?]
+}
+
+/// A key handler and the key names the `Reserve` nodes around it keep away
+/// from it.
+type KeyEntry[M] = {
+    handler pure fn(key.Key) -> M?
+    reserved Array[String]
+}
+
+/// Collects the handlers of the view laid out in a `cols` x `rows` box, which
+/// is the box `Sized` nodes are built against.
+pub pure fn handlers[M](n: &Node[M], cols: Int, rows: Int) -> Handlers[M] {
+    handlersLook(n, cols, rows, lookFor(sty.Profile.NoColor))
+}
+
+/// `handlers` laid out with an explicit `Look`, as `renderLook` lays it out.
+pub pure fn handlersLook[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Handlers[M] {
+    collect(n, cols, rows, Array.empty[String](), false, lk)
+}
+
+/// The message the first key handler that claims k produces, or None.
+pub pure fn dispatchKey[M](h: &Handlers[M], k: key.Key) -> M? {
+    let name = k.name()
+    if claimKey(&h.focusedKeys, k, name.clone()) is Some(m) {
+        return Some(m)
+    }
+    claimKey(&h.otherKeys, k, name)
+}
+
+/// The message the first paste handler that claims the text produces, or None.
+pub pure fn dispatchPasted[M](h: &Handlers[M], pasted: String) -> M? {
+    if claimPaste(&h.focusedPastes, pasted.clone()) is Some(m) {
+        return Some(m)
+    }
+    claimPaste(&h.otherPastes, pasted)
+}
+
+/// The message the first handler that claims k produces. A focused subtree is
+/// asked first; if it does not claim the key the rest of the tree is tried.
+pub pure fn dispatch[M](n: &Node[M], k: key.Key) -> M? {
+    dispatchAt(n, k, fallbackCols, fallbackRows)
+}
+
+/// `dispatch` with the box that `Sized` nodes are built against.
+pub pure fn dispatchAt[M](n: &Node[M], k: key.Key, cols: Int, rows: Int) -> M? {
+    let Handlers {
+        focusedKeys: focusedKeys
+        otherKeys: otherKeys
+        focusedPastes: _
+        otherPastes: _
+    } = handlers(n, cols, rows)
+    let name = k.name()
+    let mut entries = focusedKeys
+    entries.appendAll(otherKeys)
+    for e in entries {
+        let KeyEntry {
+            handler: handler
+            reserved: reserved
+        } = e
+        if !reserved.contains(name.clone()) {
+            if handler(k) is Some(m) {
+                return Some(m)
+            }
+        }
+    }
+    None
+}
+
+/// The message the first paste handler that claims the text produces.
+pub pure fn dispatchPaste[M](n: &Node[M], pasted: String) -> M? {
+    dispatchPasteAt(n, pasted, fallbackCols, fallbackRows)
+}
+
+/// `dispatchPaste` with the box that `Sized` nodes are built against.
+pub pure fn dispatchPasteAt[M](n: &Node[M], pasted: String, cols: Int, rows: Int) -> M? {
+    let Handlers {
+        focusedKeys: _
+        otherKeys: _
+        focusedPastes: focusedPastes
+        otherPastes: otherPastes
+    } = handlers(n, cols, rows)
+    let mut entries = focusedPastes
+    entries.appendAll(otherPastes)
+    for handler in entries {
+        if handler(pasted.clone()) is Some(m) {
+            return Some(m)
+        }
+    }
+    None
+}
+
+pure fn claimKey[M](entries: &Array[KeyEntry[M]], k: key.Key, name: String) -> M? {
+    for i in 0..entries.len() {
+        let free = entries.with(i, (e: &KeyEntry[M]) => !e.reserved.contains(name.clone())) is Some(true)
+        if free {
+            let handler = entries.with(i, (e: &KeyEntry[M]) => e.handler)
+            if handler is Some(h) {
+                if h(k) is Some(m) {
+                    return Some(m)
+                }
+            }
+        }
+    }
+    None
+}
+
+pure fn claimPaste[M](entries: &Array[pure fn(String) -> M?], pasted: String) -> M? {
+    for i in 0..entries.len() {
+        if entries.get(i) is Some(h) {
+            if h(pasted.clone()) is Some(m) {
+                return Some(m)
+            }
+        }
+    }
+    None
+}
+
+pure fn none[M]() -> Handlers[M] {
+    Handlers {
+        focusedKeys: Array.empty[KeyEntry[M]]()
+        otherKeys: Array.empty[KeyEntry[M]]()
+        focusedPastes: Array.empty[pure fn(String) -> M?]()
+        otherPastes: Array.empty[pure fn(String) -> M?]()
+    }
+}
+
+pure fn join[M](a: Handlers[M], b: Handlers[M]) -> Handlers[M] {
+    let Handlers {
+        focusedKeys: aFocusedKeys
+        otherKeys: aOtherKeys
+        focusedPastes: aFocusedPastes
+        otherPastes: aOtherPastes
+    } = a
+    let Handlers {
+        focusedKeys: bFocusedKeys
+        otherKeys: bOtherKeys
+        focusedPastes: bFocusedPastes
+        otherPastes: bOtherPastes
+    } = b
+    let mut focusedKeys = aFocusedKeys
+    focusedKeys.appendAll(bFocusedKeys)
+    let mut otherKeys = aOtherKeys
+    otherKeys.appendAll(bOtherKeys)
+    let mut focusedPastes = aFocusedPastes
+    focusedPastes.appendAll(bFocusedPastes)
+    let mut otherPastes = aOtherPastes
+    otherPastes.appendAll(bOtherPastes)
+    Handlers {
+        focusedKeys: focusedKeys
+        otherKeys: otherKeys
+        focusedPastes: focusedPastes
+        otherPastes: otherPastes
+    }
+}
+
+pure fn withKey[M](h: Handlers[M], handler: escaping pure fn(key.Key) -> M?, reserved: Array[String], focused: Bool) -> Handlers[M] {
+    let entry = KeyEntry {
+        handler: handler
+        reserved: reserved
+    }
+    let extra = if focused {
+        Handlers {
+            focusedKeys: Array.of(entry)
+            otherKeys: Array.empty[KeyEntry[M]]()
+            focusedPastes: Array.empty[pure fn(String) -> M?]()
+            otherPastes: Array.empty[pure fn(String) -> M?]()
+        }
+    } else {
+        Handlers {
+            focusedKeys: Array.empty[KeyEntry[M]]()
+            otherKeys: Array.of(entry)
+            focusedPastes: Array.empty[pure fn(String) -> M?]()
+            otherPastes: Array.empty[pure fn(String) -> M?]()
+        }
+    }
+    join(h, extra)
+}
+
+pure fn withPaste[M](h: Handlers[M], handler: escaping pure fn(String) -> M?, focused: Bool) -> Handlers[M] {
+    let extra = if focused {
+        Handlers {
+            focusedKeys: Array.empty[KeyEntry[M]]()
+            otherKeys: Array.empty[KeyEntry[M]]()
+            focusedPastes: Array.of[pure fn(String) -> M?](handler)
+            otherPastes: Array.empty[pure fn(String) -> M?]()
+        }
+    } else {
+        Handlers {
+            focusedKeys: Array.empty[KeyEntry[M]]()
+            otherKeys: Array.empty[KeyEntry[M]]()
+            focusedPastes: Array.empty[pure fn(String) -> M?]()
+            otherPastes: Array.of[pure fn(String) -> M?](handler)
+        }
+    }
+    join(h, extra)
+}
+
+pure fn collect[M](n: &Node[M], cols: Int, rows: Int, reserved: Array[String], focused: Bool, lk: Look) -> Handlers[M] {
+    match n {
+        Text(_) -> none[M]()
+        Ansi(_) -> none[M]()
+        Wrapped(_, _) -> none[M]()
+        Column(kids) -> collectAlong(kids, cols, rows, reserved, focused, true, lk)
+        Row(kids) -> collectAlong(kids, cols, rows, reserved, focused, false, lk)
+        Fixed(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Flex(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Styled(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Cursor(_, _, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Bordered(_, _, kid) -> {
+            let slot = inner(cols, rows)
+            collectKid(kid, slot.cols, slot.rows, reserved, focused, lk)
+        }
+        Focus(on, kid) -> if on {
+            collectKid(kid, cols, rows, reserved, true, lk)
+        } else {
+            none[M]()
+        }
+        Inert(_) -> none[M]()
+        Reserve(names, kid) -> {
+            let mut kept = reserved
+            kept.appendAll(names.clone())
+            collectKid(kid, cols, rows, kept, focused, lk)
+        }
+        OnKey(h, kid) -> withKey(collectKid(kid, cols, rows, reserved.clone(), focused, lk), h, reserved, focused)
+        OnPaste(h, kid) -> withPaste(collectKid(kid, cols, rows, reserved, focused, lk), h, focused)
+        Sized(build) -> {
+            let child = build(cols, rows)
+            collect(&child, cols, rows, reserved, focused, lk)
+        }
+    }
+}
+
+pure fn collectKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int, reserved: Array[String], focused: Bool, lk: Look) -> Handlers[M] {
+    kid.with((inner: &Node[M]) => collect(inner, cols, rows, reserved.clone(), focused, lk))
+}
+
+pure fn collectAlong[M](kids: &Array[Node[M]], cols: Int, rows: Int, reserved: Array[String], focused: Bool, vertical: Bool, lk: Look) -> Handlers[M] {
+    let shares = if vertical {
+        sharesAlong(kids, rows, Axis.Vertical, cols, lk)
+    } else {
+        sharesAlong(kids, cols, Axis.Horizontal, rows, lk)
+    }
+    let mut out = none[M]()
+    for i in 0..kids.len() {
+        let take = shares.get(i) || 0
+        if take > 0 {
+            let cw = if vertical {
+                cols
+            } else {
+                take
+            }
+            let ch = if vertical {
+                take
+            } else {
+                rows
+            }
+            let part = kids.with(i, (kid: &Node[M]) => collect(kid, cw, ch, reserved.clone(), focused, lk)) || none[M]()
+            out = join(out, part)
+        }
+    }
+    out
+}
