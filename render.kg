@@ -4,41 +4,69 @@ import text from std/text
 import fit from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 
+/// How a frame is drawn: the colour profile, and how ambiguous-width
+/// characters are measured. Both must match the terminal or columns drift.
+pub type Look = {
+    pub profile sty.Profile
+    pub width fit.WidthOpts
+}
+
+/// The look for a colour profile, with ambiguous characters one cell wide.
+pub pure fn lookFor(p: sty.Profile) -> Look {
+    Look {
+        profile: p
+        width: fit.widthOpts()
+    }
+}
+
 /// Lays the node out in a box of the given size and returns exactly `rows`
 /// lines, each exactly `cols` display cells wide. A box with no room in either
 /// direction returns no lines at all.
 pub pure fn render[M](n: &Node[M], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
+    renderLook(n, cols, rows, lookFor(p))
+}
+
+/// `render` with an explicit `Look`.
+pub pure fn renderLook[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
     if cols <= 0 || rows <= 0 {
         return Array.empty[String]()
     }
-    box(draw(n, cols, rows, p), cols, rows)
+    box(draw(n, cols, rows, lk), cols, rows)
 }
 
-pure fn draw[M](n: &Node[M], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
+/// How many rows the view's content takes at this width when nothing
+/// stretches it: the height an inline view is drawn at. `Flex` and `Sized`
+/// add nothing, so an inline view sizes them with `fixed`.
+pub pure fn contentRows[M](n: &Node[M], cols: Int, lk: Look) -> Int {
+    outerSize(n, Axis.Vertical, cols, lk)
+}
+
+pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
     match n {
-        Text(s) -> textLines(s, cols, rows)
-        Ansi(s) -> ansiLines(s, cols, rows)
-        Column(kids) -> drawColumn(kids, cols, rows, p)
-        Row(kids) -> drawRow(kids, cols, rows, p)
-        Fixed(cells, kid) -> drawOnly(kid, cols, rows, p)
-        Flex(weight, kid) -> drawOnly(kid, cols, rows, p)
-        Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, p), cols, rows), st, p)
-        Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, p)
-        OnKey(h, kid) -> drawOnly(kid, cols, rows, p)
-        OnPaste(h, kid) -> drawOnly(kid, cols, rows, p)
-        Focus(on, kid) -> drawOnly(kid, cols, rows, p)
-        Inert(kid) -> drawOnly(kid, cols, rows, p)
-        Reserve(names, kid) -> drawOnly(kid, cols, rows, p)
-        Cursor(dx, dy, kid) -> drawOnly(kid, cols, rows, p)
+        Text(s) -> textLines(s, cols, rows, &lk.width)
+        Ansi(s) -> ansiLines(s, cols, rows, &lk.width)
+        Wrapped(s, opts) -> wrappedLines(s, opts, cols, rows, lk)
+        Column(kids) -> drawColumn(kids, cols, rows, lk)
+        Row(kids) -> drawRow(kids, cols, rows, lk)
+        Fixed(cells, kid) -> drawOnly(kid, cols, rows, lk)
+        Flex(weight, kid) -> drawOnly(kid, cols, rows, lk)
+        Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, lk), cols, rows), st, lk.profile)
+        Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, lk)
+        OnKey(h, kid) -> drawOnly(kid, cols, rows, lk)
+        OnPaste(h, kid) -> drawOnly(kid, cols, rows, lk)
+        Focus(on, kid) -> drawOnly(kid, cols, rows, lk)
+        Inert(kid) -> drawOnly(kid, cols, rows, lk)
+        Reserve(names, kid) -> drawOnly(kid, cols, rows, lk)
+        Cursor(dx, dy, kid) -> drawOnly(kid, cols, rows, lk)
         Sized(build) -> {
             let child = build(cols, rows)
-            draw(&child, cols, rows, p)
+            draw(&child, cols, rows, lk)
         }
     }
 }
 
-pure fn drawOnly[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
-    kid.with((n: &Node[M]) => draw(n, cols, rows, p))
+pure fn drawOnly[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int, lk: Look) -> Array[String] {
+    kid.with((n: &Node[M]) => draw(n, cols, rows, lk))
 }
 
 /// Applies the style to each line. Plain lines skip the reasserting parser;
@@ -63,13 +91,45 @@ pure fn paintAll(lines: Array[String], st: sty.Style, p: sty.Profile) -> Array[S
     out
 }
 
-pure fn drawBorder[M](b: &sty.Border, edge: &sty.Style, kid: &alloc.Box[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
+pure fn drawBorder[M](b: &sty.Border, edge: &sty.Style, kid: &alloc.Box[Node[M]], cols: Int, rows: Int, lk: Look) -> Array[String] {
     let slot = inner(cols, rows)
     if !slot.framed {
-        return drawOnly(kid, cols, rows, p)
+        return drawOnly(kid, cols, rows, lk)
     }
-    let body = box(drawOnly(kid, slot.cols, slot.rows, p), slot.cols, slot.rows)
-    frameBlock(b, p, edge, &body, slot.cols)
+    let body = box(drawOnly(kid, slot.cols, slot.rows, lk), slot.cols, slot.rows)
+    let frame = singleCell(b, &lk.width)
+    frameBlock(&frame, lk.profile, edge, &body, slot.cols)
+}
+
+/// The border itself when each of its pieces is one cell under w, and an ASCII
+/// border otherwise: box-drawing characters are ambiguous-width, and a frame
+/// that measured two cells would push its own edge off the box.
+pure fn singleCell(b: &sty.Border, w: &fit.WidthOpts) -> sty.Border {
+    let pieces = Array.of[String](b.topLeft.clone(), b.topRight.clone(), b.bottomLeft.clone(), b.bottomRight.clone(), b.horizontal.clone(), b.vertical.clone())
+    let mut fits = true
+    for piece in &pieces {
+        if fit.textWidthWith(piece, w) != 1 {
+            fits = false
+        }
+    }
+    if fits {
+        return sty.Border {
+            topLeft: b.topLeft.clone()
+            topRight: b.topRight.clone()
+            bottomLeft: b.bottomLeft.clone()
+            bottomRight: b.bottomRight.clone()
+            horizontal: b.horizontal.clone()
+            vertical: b.vertical.clone()
+        }
+    }
+    sty.Border {
+        topLeft: "+"
+        topRight: "+"
+        bottomLeft: "+"
+        bottomRight: "+"
+        horizontal: "-"
+        vertical: "|"
+    }
 }
 
 pure fn frameBlock(b: &sty.Border, p: sty.Profile, edge: &sty.Style, lines: &Array[String], innerCols: Int) -> Array[String] {
@@ -120,7 +180,7 @@ pure fn inner(cols: Int, rows: Int) -> Inner {
     }
 }
 
-pure fn textLines(s: &String, cols: Int, rows: Int) -> Array[String] {
+pure fn textLines(s: &String, cols: Int, rows: Int, w: &fit.WidthOpts) -> Array[String] {
     let mut out = Array.empty[String]()
     let n = s.len()
     let mut start: usize = 0
@@ -139,7 +199,7 @@ pure fn textLines(s: &String, cols: Int, rows: Int) -> Array[String] {
             at = at + 1
         }
         let piece = s.sliceBytes(start, end) || ""
-        out.push(fit.padRight(&tame(&piece), cols))
+        out.push(fit.padRightWith(&tame(&piece), cols, w))
         line = line + 1
         if !found {
             break
@@ -149,7 +209,7 @@ pure fn textLines(s: &String, cols: Int, rows: Int) -> Array[String] {
     out
 }
 
-pure fn ansiLines(s: &String, cols: Int, rows: Int) -> Array[String] {
+pure fn ansiLines(s: &String, cols: Int, rows: Int, w: &fit.WidthOpts) -> Array[String] {
     let mut out = Array.empty[String]()
     let n = s.len()
     let mut start: usize = 0
@@ -174,7 +234,7 @@ pure fn ansiLines(s: &String, cols: Int, rows: Int) -> Array[String] {
         } else {
             clean
         }
-        out.push(fit.padRight(&sealed, cols))
+        out.push(fit.padRightWith(&sealed, cols, w))
         line = line + 1
         if !found {
             break
@@ -182,6 +242,48 @@ pure fn ansiLines(s: &String, cols: Int, rows: Int) -> Array[String] {
         start = end + 1
     }
     out
+}
+
+/// The text wrapped at cols, as far as rows lines. Control characters are made
+/// harmless first, as in `Text`.
+pure fn wrappedLines(s: &String, opts: &fit.WrapOpts, cols: Int, rows: Int, lk: Look) -> Array[String] {
+    let o = wrapAt(opts, cols, &lk.width)
+    let lines = fit.wrap(&tameKeepingBreaks(s), &o)
+    let mut out = Array.empty[String]()
+    let want = rows.toUsize() || 0
+    for i in 0..lines.len() {
+        if i >= want {
+            break
+        }
+        out.push(fit.padRightWith(&(lines.get(i) || ""), cols, &lk.width))
+    }
+    out
+}
+
+pure fn wrapAt(opts: &fit.WrapOpts, cols: Int, w: &fit.WidthOpts) -> fit.WrapOpts {
+    fit.WrapOpts {
+        width: cols
+        mode: opts.mode
+        breakLongWords: opts.breakLongWords
+        trim: opts.trim
+        indent: opts.indent
+        hangIndent: opts.hangIndent
+        widthOpts: fit.WidthOpts { ambiguous: w.ambiguous }
+    }
+}
+
+/// `tame` for each line, keeping the line breaks a wrap respects.
+pure fn tameKeepingBreaks(s: &String) -> String {
+    let mut out = text.StringBuilder.new()
+    let mut first = true
+    for line in s.split("\n") {
+        if !first {
+            out.push("\n")
+        }
+        out.push(tame(&line))
+        first = false
+    }
+    out.freeze() || ""
 }
 
 /// Replaces every control character with a space so nothing in text can drive
@@ -304,10 +406,12 @@ type Axis =
 /// How much of the main axis each child gets. Auto children take their
 /// content size; only explicit `Flex` children grow into the remainder.
 pure fn shares[M](kids: &Array[Node[M]], total: Int) -> Array[Int] {
-    sharesAlong(kids, total, Axis.Vertical)
+    sharesAlong(kids, total, Axis.Vertical, 0, lookFor(sty.Profile.NoColor))
 }
 
-pure fn sharesAlong[M](kids: &Array[Node[M]], total: Int, axis: Axis) -> Array[Int] {
+/// cross is the box's size on the other axis, which a wrapped child's height
+/// depends on.
+pure fn sharesAlong[M](kids: &Array[Node[M]], total: Int, axis: Axis, cross: Int, lk: Look) -> Array[Int] {
     let n = kids.len()
     let mut out = Array.empty[Int]()
     for i in 0..n {
@@ -325,7 +429,7 @@ pure fn sharesAlong[M](kids: &Array[Node[M]], total: Int, axis: Axis) -> Array[I
     }
     for i in 0..n {
         if sizingAt(kids, i) is Auto {
-            let want = math.max(0, outerSizeAt(kids, i, axis))
+            let want = math.max(0, outerSizeAt(kids, i, axis, cross, lk))
             let got = math.min(want, left)
             let _ = out.withMut(i, (x: &mut Int) => {
                 *x = got
@@ -427,6 +531,7 @@ pure fn sizing[M](n: &Node[M]) -> Sizing {
         Reserve(names, kid) -> through(kid)
         Cursor(dx, dy, kid) -> through(kid)
         Text(s) -> Sizing.Auto
+        Wrapped(s, opts) -> Sizing.Auto
         Ansi(s) -> Sizing.Auto
         Column(kids) -> Sizing.Auto
         Row(kids) -> Sizing.Auto
@@ -439,62 +544,91 @@ pure fn through[M](kid: &alloc.Box[Node[M]]) -> Sizing {
     kid.with((n: &Node[M]) => sizing(n))
 }
 
-pure fn outerSizeAt[M](kids: &Array[Node[M]], i: usize, axis: Axis) -> Int {
-    kids.with(i, (n: &Node[M]) => outerSize(n, axis)) || 0
+pure fn outerSizeAt[M](kids: &Array[Node[M]], i: usize, axis: Axis, cross: Int, lk: Look) -> Int {
+    kids.with(i, (n: &Node[M]) => outerSize(n, axis, cross, lk)) || 0
 }
 
-pure fn outerSize[M](n: &Node[M], axis: Axis) -> Int {
+/// The size the node's content wants along axis, given cross cells on the
+/// other axis.
+pure fn outerSize[M](n: &Node[M], axis: Axis, cross: Int, lk: Look) -> Int {
     match n {
         Text(s) -> if axis is Axis.Vertical {
             lineCount(s)
         } else {
-            tameWidth(s)
+            tameWidth(s, &lk.width)
         }
         Ansi(s) -> if axis is Axis.Vertical {
             lineCount(s)
         } else {
-            ansiWidth(s)
+            ansiWidth(s, &lk.width)
+        }
+        Wrapped(s, opts) -> if axis is Axis.Vertical {
+            if cross <= 0 {
+                lineCount(s)
+            } else {
+                fit.wrapCount(&tameKeepingBreaks(s), &wrapAt(opts, cross, &lk.width))
+            }
+        } else {
+            tameWidth(s, &lk.width)
         }
         Column(kids) -> if axis is Axis.Vertical {
-            sumSize(kids, axis)
+            sumSize(kids, axis, cross, lk)
         } else {
-            maxSize(kids, axis)
+            maxSize(kids, axis, cross, lk)
         }
         Row(kids) -> if axis is Axis.Vertical {
-            maxSize(kids, axis)
+            rowHeight(kids, cross, lk)
         } else {
-            sumSize(kids, axis)
+            sumSize(kids, axis, cross, lk)
         }
         Fixed(cells, kid) -> math.max(0, cells)
         Flex(weight, kid) -> 0
-        Styled(st, kid) -> outerSizeKid(kid, axis)
-        OnKey(h, kid) -> outerSizeKid(kid, axis)
-        OnPaste(h, kid) -> outerSizeKid(kid, axis)
-        Focus(on, kid) -> outerSizeKid(kid, axis)
-        Inert(kid) -> outerSizeKid(kid, axis)
-        Reserve(names, kid) -> outerSizeKid(kid, axis)
-        Cursor(dx, dy, kid) -> outerSizeKid(kid, axis)
-        Bordered(b, edge, kid) -> outerSizeKid(kid, axis) + 2
+        Styled(st, kid) -> outerSizeKid(kid, axis, cross, lk)
+        OnKey(h, kid) -> outerSizeKid(kid, axis, cross, lk)
+        OnPaste(h, kid) -> outerSizeKid(kid, axis, cross, lk)
+        Focus(on, kid) -> outerSizeKid(kid, axis, cross, lk)
+        Inert(kid) -> outerSizeKid(kid, axis, cross, lk)
+        Reserve(names, kid) -> outerSizeKid(kid, axis, cross, lk)
+        Cursor(dx, dy, kid) -> outerSizeKid(kid, axis, cross, lk)
+        Bordered(b, edge, kid) -> outerSizeKid(kid, axis, math.max(0, cross - 2), lk) + 2
         Sized(build) -> 0
     }
 }
 
-pure fn outerSizeKid[M](kid: &alloc.Box[Node[M]], axis: Axis) -> Int {
-    kid.with((n: &Node[M]) => outerSize(n, axis))
+pure fn outerSizeKid[M](kid: &alloc.Box[Node[M]], axis: Axis, cross: Int, lk: Look) -> Int {
+    kid.with((n: &Node[M]) => outerSize(n, axis, cross, lk))
 }
 
-pure fn sumSize[M](kids: &Array[Node[M]], axis: Axis) -> Int {
+pure fn sumSize[M](kids: &Array[Node[M]], axis: Axis, cross: Int, lk: Look) -> Int {
     let mut total = 0
     for kid in kids {
-        total = total + outerSize(kid, axis)
+        total = total + outerSize(kid, axis, cross, lk)
     }
     total
 }
 
-pure fn maxSize[M](kids: &Array[Node[M]], axis: Axis) -> Int {
+pure fn maxSize[M](kids: &Array[Node[M]], axis: Axis, cross: Int, lk: Look) -> Int {
     let mut best = 0
     for kid in kids {
-        let got = outerSize(kid, axis)
+        let got = outerSize(kid, axis, cross, lk)
+        if got > best {
+            best = got
+        }
+    }
+    best
+}
+
+/// A row is as tall as its tallest child at the width that child gets.
+pure fn rowHeight[M](kids: &Array[Node[M]], cols: Int, lk: Look) -> Int {
+    let widths = if cols > 0 {
+        sharesAlong(kids, cols, Axis.Horizontal, 0, lk)
+    } else {
+        Array.empty[Int]()
+    }
+    let mut best = 0
+    for i in 0..kids.len() {
+        let w = widths.get(i) || 0
+        let got = kids.with(i, (n: &Node[M]) => outerSize(n, Axis.Vertical, w, lk)) || 0
         if got > best {
             best = got
         }
@@ -515,10 +649,10 @@ pure fn lineCount(s: &String) -> Int {
     count
 }
 
-pure fn tameWidth(s: &String) -> Int {
+pure fn tameWidth(s: &String, o: &fit.WidthOpts) -> Int {
     let mut best = 0
     for line in s.split("\n") {
-        let w = fit.textWidth(&tame(&line))
+        let w = fit.textWidthWith(&tame(&line), o)
         if w > best {
             best = w
         }
@@ -526,10 +660,10 @@ pure fn tameWidth(s: &String) -> Int {
     best
 }
 
-pure fn ansiWidth(s: &String) -> Int {
+pure fn ansiWidth(s: &String, o: &fit.WidthOpts) -> Int {
     let mut best = 0
     for line in s.split("\n") {
-        let w = fit.textWidth(&cleanAnsi(&line))
+        let w = fit.textWidthWith(&cleanAnsi(&line), o)
         if w > best {
             best = w
         }
@@ -537,27 +671,27 @@ pure fn ansiWidth(s: &String) -> Int {
     best
 }
 
-pure fn drawColumn[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
-    let heights = sharesAlong(kids, rows, Axis.Vertical)
+pure fn drawColumn[M](kids: &Array[Node[M]], cols: Int, rows: Int, lk: Look) -> Array[String] {
+    let heights = sharesAlong(kids, rows, Axis.Vertical, cols, lk)
     let mut out = Array.empty[String]()
     for i in 0..kids.len() {
         let h = heights.get(i) || 0
         if h > 0 {
-            out.appendAll(kids.with(i, (n: &Node[M]) => render(n, cols, h, p)) || Array.empty[String]())
+            out.appendAll(kids.with(i, (n: &Node[M]) => renderLook(n, cols, h, lk)) || Array.empty[String]())
         }
     }
     out
 }
 
-pure fn drawRow[M](kids: &Array[Node[M]], cols: Int, rows: Int, p: sty.Profile) -> Array[String] {
-    let widths = sharesAlong(kids, cols, Axis.Horizontal)
+pure fn drawRow[M](kids: &Array[Node[M]], cols: Int, rows: Int, lk: Look) -> Array[String] {
+    let widths = sharesAlong(kids, cols, Axis.Horizontal, rows, lk)
     let mut blocks = Array.empty[Array[String]]()
     let mut used = 0
     for i in 0..kids.len() {
         let w = widths.get(i) || 0
         used = used + w
         let block = if w > 0 {
-            kids.with(i, (n: &Node[M]) => render(n, w, rows, p)) || Array.empty[String]()
+            kids.with(i, (n: &Node[M]) => renderLook(n, w, rows, lk)) || Array.empty[String]()
         } else {
             Array.empty[String]()
         }
@@ -594,30 +728,36 @@ pub type Spot = {
 /// resolved from its subtree's own corner to a cell of the whole screen. None
 /// when the view asks for no cursor, which leaves it hidden.
 pub pure fn cursorOf[M](n: &Node[M], cols: Int, rows: Int) -> Spot? {
-    spotIn(n, 0, 0, cols, rows)
+    cursorLook(n, cols, rows, lookFor(sty.Profile.NoColor))
 }
 
-pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
+/// `cursorOf` laid out with an explicit `Look`, as `renderLook` lays it out.
+pub pure fn cursorLook[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Spot? {
+    spotIn(n, 0, 0, cols, rows, lk)
+}
+
+pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> Spot? {
     if cols <= 0 || rows <= 0 {
         return None
     }
     match n {
         Text(s) -> None
         Ansi(s) -> None
-        Column(kids) -> spotColumn(kids, x, y, cols, rows)
-        Row(kids) -> spotRow(kids, x, y, cols, rows)
-        Fixed(cells, kid) -> spotOnly(kid, x, y, cols, rows)
-        Flex(weight, kid) -> spotOnly(kid, x, y, cols, rows)
-        Styled(st, kid) -> spotOnly(kid, x, y, cols, rows)
+        Wrapped(s, opts) -> None
+        Column(kids) -> spotColumn(kids, x, y, cols, rows, lk)
+        Row(kids) -> spotRow(kids, x, y, cols, rows, lk)
+        Fixed(cells, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        Flex(weight, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        Styled(st, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Bordered(b, edge, kid) -> {
             let slot = inner(cols, rows)
-            spotOnly(kid, x + slot.dx, y + slot.dy, slot.cols, slot.rows)
+            spotOnly(kid, x + slot.dx, y + slot.dy, slot.cols, slot.rows, lk)
         }
-        OnKey(h, kid) -> spotOnly(kid, x, y, cols, rows)
-        OnPaste(h, kid) -> spotOnly(kid, x, y, cols, rows)
-        Reserve(names, kid) -> spotOnly(kid, x, y, cols, rows)
+        OnKey(h, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        OnPaste(h, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        Reserve(names, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Focus(on, kid) -> if on {
-            spotOnly(kid, x, y, cols, rows)
+            spotOnly(kid, x, y, cols, rows, lk)
         } else {
             None
         }
@@ -628,22 +768,22 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
         })
         Sized(build) -> {
             let child = build(cols, rows)
-            spotIn(&child, x, y, cols, rows)
+            spotIn(&child, x, y, cols, rows, lk)
         }
     }
 }
 
-pure fn spotOnly[M](kid: &alloc.Box[Node[M]], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
-    kid.with((n: &Node[M]) => spotIn(n, x, y, cols, rows))
+pure fn spotOnly[M](kid: &alloc.Box[Node[M]], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> Spot? {
+    kid.with((n: &Node[M]) => spotIn(n, x, y, cols, rows, lk))
 }
 
-pure fn spotColumn[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
-    let heights = sharesAlong(kids, rows, Axis.Vertical)
+pure fn spotColumn[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> Spot? {
+    let heights = sharesAlong(kids, rows, Axis.Vertical, cols, lk)
     let mut top = y
     for i in 0..kids.len() {
         let h = heights.get(i) || 0
         if h > 0 {
-            if kids.with(i, (n: &Node[M]) => spotIn(n, x, top, cols, h)) is Some(Some(sp)) {
+            if kids.with(i, (n: &Node[M]) => spotIn(n, x, top, cols, h, lk)) is Some(Some(sp)) {
                 return Some(sp)
             }
         }
@@ -652,13 +792,13 @@ pure fn spotColumn[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: In
     None
 }
 
-pure fn spotRow[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: Int) -> Spot? {
-    let widths = sharesAlong(kids, cols, Axis.Horizontal)
+pure fn spotRow[M](kids: &Array[Node[M]], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> Spot? {
+    let widths = sharesAlong(kids, cols, Axis.Horizontal, rows, lk)
     let mut left = x
     for i in 0..kids.len() {
         let w = widths.get(i) || 0
         if w > 0 {
-            if kids.with(i, (n: &Node[M]) => spotIn(n, left, y, w, rows)) is Some(Some(sp)) {
+            if kids.with(i, (n: &Node[M]) => spotIn(n, left, y, w, rows, lk)) is Some(Some(sp)) {
                 return Some(sp)
             }
         }

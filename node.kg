@@ -1,4 +1,5 @@
 import alloc from std/alloc
+import ansi from github.com/kigumi-dev/exp/ansi
 import key from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 
@@ -20,6 +21,7 @@ pub type Node[M] =
     | Reserve(names: Array[String], kid: alloc.Box[Node[M]])
     | Cursor(dx: Int, dy: Int, kid: alloc.Box[Node[M]])
     | Sized(build: pure fn(Int, Int) -> Node[M])
+    | Wrapped(s: String, opts: ansi.WrapOpts)
 
 /// An empty view.
 pub pure fn empty[M]() -> Node[M] {
@@ -113,6 +115,18 @@ pub pure fn sized[M](build: escaping pure fn(Int, Int) -> Node[M]) -> Node[M] {
     Node.Sized(build)
 }
 
+/// Text that wraps at the width its box is given, at spaces and between CJK
+/// characters, splitting words longer than a line.
+pub pure fn wrapped[M](s: String) -> Node[M] {
+    Node.Wrapped(s, ansi.wrapOpts(0))
+}
+
+/// `wrapped` with explicit options; the width in `opts` is replaced by the
+/// width of the box.
+pub pure fn wrappedWith[M](s: String, opts: ansi.WrapOpts) -> Node[M] {
+    Node.Wrapped(s, opts)
+}
+
 /// Asks for the terminal's own cursor, `dx` cells right and `dy` rows down
 /// from this subtree's corner. The offset is local, so a widget places its
 /// caret without knowing where it was laid out. The first one in view order
@@ -155,6 +169,7 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Reserve(names, kid) -> Node.Reserve(names, mapKid(kid, f))
         Cursor(dx, dy, kid) -> Node.Cursor(dx, dy, mapKid(kid, f))
         Sized(build) -> Node.Sized((cols: Int, rows: Int) => mapNode(build(cols, rows), f))
+        Wrapped(s, opts) -> Node.Wrapped(s, opts)
     }
 }
 
@@ -213,6 +228,7 @@ pure fn focusedKeyHandlers[M](n: &Node[M], name: String, cols: Int, rows: Int) -
         } else {
             focusedKeyHandlersKid(kid, name, cols, rows)
         }
+        Wrapped(_, _) -> Array.empty[pure fn(key.Key) -> M?]()
         Sized(build) -> {
             let child = build(cols, rows)
             focusedKeyHandlers(&child, name, cols, rows)
@@ -226,9 +242,9 @@ pure fn focusedKeyHandlersKid[M](kid: &alloc.Box[Node[M]], name: String, cols: I
 
 pure fn focusedKeyHandlersIn[M](kids: &Array[Node[M]], name: String, cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(key.Key) -> M?] {
     let shares = if vertical {
-        sharesAlong(kids, rows, Axis.Vertical)
+        sharesAlong(kids, rows, Axis.Vertical, cols, lookFor(sty.Profile.NoColor))
     } else {
-        sharesAlong(kids, cols, Axis.Horizontal)
+        sharesAlong(kids, cols, Axis.Horizontal, rows, lookFor(sty.Profile.NoColor))
     }
     let mut out = Array.empty[pure fn(key.Key) -> M?]()
     let mut i: usize = 0
@@ -284,6 +300,7 @@ pure fn allKeyHandlers[M](n: &Node[M], name: String, cols: Int, rows: Int) -> Ar
             out.appendAll(Array.of[pure fn(key.Key) -> M?](h))
             out
         }
+        Wrapped(_, _) -> Array.empty[pure fn(key.Key) -> M?]()
         Sized(build) -> {
             let child = build(cols, rows)
             allKeyHandlers(&child, name, cols, rows)
@@ -297,9 +314,9 @@ pure fn allKeyHandlersKid[M](kid: &alloc.Box[Node[M]], name: String, cols: Int, 
 
 pure fn allKeyHandlersIn[M](kids: &Array[Node[M]], name: String, cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(key.Key) -> M?] {
     let shares = if vertical {
-        sharesAlong(kids, rows, Axis.Vertical)
+        sharesAlong(kids, rows, Axis.Vertical, cols, lookFor(sty.Profile.NoColor))
     } else {
-        sharesAlong(kids, cols, Axis.Horizontal)
+        sharesAlong(kids, cols, Axis.Horizontal, rows, lookFor(sty.Profile.NoColor))
     }
     let mut out = Array.empty[pure fn(key.Key) -> M?]()
     let mut i: usize = 0
@@ -369,6 +386,7 @@ pure fn focusedPasteHandlers[M](n: &Node[M], cols: Int, rows: Int) -> Array[pure
         }
         Inert(_) -> Array.empty[pure fn(String) -> M?]()
         Reserve(_, kid) -> focusedPasteHandlersKid(kid, cols, rows)
+        Wrapped(_, _) -> Array.empty[pure fn(String) -> M?]()
         Sized(build) -> {
             let child = build(cols, rows)
             focusedPasteHandlers(&child, cols, rows)
@@ -382,9 +400,9 @@ pure fn focusedPasteHandlersKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: In
 
 pure fn focusedPasteHandlersIn[M](kids: &Array[Node[M]], cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(String) -> M?] {
     let shares = if vertical {
-        sharesAlong(kids, rows, Axis.Vertical)
+        sharesAlong(kids, rows, Axis.Vertical, cols, lookFor(sty.Profile.NoColor))
     } else {
-        sharesAlong(kids, cols, Axis.Horizontal)
+        sharesAlong(kids, cols, Axis.Horizontal, rows, lookFor(sty.Profile.NoColor))
     }
     let mut out = Array.empty[pure fn(String) -> M?]()
     let mut i: usize = 0
@@ -436,6 +454,7 @@ pure fn allPasteHandlers[M](n: &Node[M], cols: Int, rows: Int) -> Array[pure fn(
             out.appendAll(Array.of[pure fn(String) -> M?](h))
             out
         }
+        Wrapped(_, _) -> Array.empty[pure fn(String) -> M?]()
         Sized(build) -> {
             let child = build(cols, rows)
             allPasteHandlers(&child, cols, rows)
@@ -449,9 +468,9 @@ pure fn allPasteHandlersKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int) -
 
 pure fn allPasteHandlersIn[M](kids: &Array[Node[M]], cols: Int, rows: Int, vertical: Bool) -> Array[pure fn(String) -> M?] {
     let shares = if vertical {
-        sharesAlong(kids, rows, Axis.Vertical)
+        sharesAlong(kids, rows, Axis.Vertical, cols, lookFor(sty.Profile.NoColor))
     } else {
-        sharesAlong(kids, cols, Axis.Horizontal)
+        sharesAlong(kids, cols, Axis.Horizontal, rows, lookFor(sty.Profile.NoColor))
     }
     let mut out = Array.empty[pure fn(String) -> M?]()
     let mut i: usize = 0

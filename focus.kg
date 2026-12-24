@@ -1,4 +1,5 @@
 import alloc from std/alloc
+import sty from github.com/kigumi-dev/exp/style
 
 /// Steps an index around a ring of `n`, wrapping at both ends. `focusStep`
 /// reads its ring off the view; a widget cycling rows of its own supplies the
@@ -41,6 +42,7 @@ pure fn stopsAt[M](n: &Node[M], cols: Int, rows: Int) -> Array[Bool] {
         Cursor(dx, dy, kid) -> stopsKid(kid, cols, rows)
         Focus(on, kid) -> Array.of(on)
         Inert(kid) -> Array.empty[Bool]()
+        Wrapped(s, opts) -> Array.empty[Bool]()
         Sized(build) -> {
             let child = build(cols, rows)
             stopsAt(&child, cols, rows)
@@ -54,9 +56,9 @@ pure fn stopsKid[M](kid: &alloc.Box[Node[M]], cols: Int, rows: Int) -> Array[Boo
 
 pure fn stopsKids[M](kids: &Array[Node[M]], cols: Int, rows: Int, vertical: Bool) -> Array[Bool] {
     let shares = if vertical {
-        sharesAlong(kids, rows, Axis.Vertical)
+        sharesAlong(kids, rows, Axis.Vertical, cols, lookFor(sty.Profile.NoColor))
     } else {
-        sharesAlong(kids, cols, Axis.Horizontal)
+        sharesAlong(kids, cols, Axis.Horizontal, rows, lookFor(sty.Profile.NoColor))
     }
     let mut out = Array.empty[Bool]()
     let mut i: usize = 0

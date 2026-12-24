@@ -265,3 +265,36 @@ test "a sized node without flex still shows" {
     let lines = render(&n, 8, 3, sty.Profile.NoColor)
     test.expectEq(lines.get(1) || "", "body    ")?
 }
+
+test "wrapped text breaks at the width of its box" {
+    let n: Node[Int] = wrapped("aaa bbb ccc")
+    let lines = render(&n, 7, 3, sty.Profile.NoColor)
+    test.expectEq(lines.get(0) || "", "aaa bbb")?
+    test.expectEq(lines.get(1) || "", "ccc    ")?
+}
+
+test "a column gives wrapped text the rows it needs at that width" {
+    let n: Node[Int] = column(Array.of[Node[Int]](wrapped("aaa bbb ccc"), Node.Text("end")))
+    let lines = render(&n, 7, 4, sty.Profile.NoColor)
+    test.expectEq(lines.get(2) || "", "end    ")?
+}
+
+pure fn wideLook() -> Look {
+    Look {
+        profile: sty.Profile.NoColor
+        width: fit.WidthOpts { ambiguous: fit.Ambiguous.Wide }
+    }
+}
+
+test "wide ambiguous characters take two cells under a wide look" {
+    let n: Node[Int] = Node.Text("\u{b1}\u{b1}")
+    let lines = renderLook(&n, 4, 1, wideLook())
+    test.expectEq(lines.get(0) || "", "\u{b1}\u{b1}")?
+}
+
+test "a border of ambiguous glyphs falls back to ASCII under a wide look" {
+    let n: Node[Int] = bordered(Node.Text("x"), sty.rounded(), sty.plain())
+    let lines = renderLook(&n, 3, 3, wideLook())
+    test.expectEq(lines.get(0) || "", "+-+")?
+    test.expectEq(lines.get(1) || "", "|x|")?
+}
