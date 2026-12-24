@@ -1,30 +1,56 @@
-/// An effect the runtime performs on the app's behalf. Commands are data, not
-/// closures the runtime calls: `update` stays pure because it only describes
-/// what should happen. An effect the runtime does not know is not expressible,
-/// which is the point: nothing can smuggle I/O into `update`.
+import os from std/os
+import task from std/task
+
+/// Something the runtime does for the app. `update` stays pure: it returns
+/// commands, and the runtime runs them.
 ///
-/// `Batch` expands in place and runs its effects in order. An `Emit` message
-/// updates the model inside that sequence; any follow-up effects it asks for
-/// wait until the round finishes. `Quit` is a stop marker after everything
-/// before it (commands written after it are dropped).
+/// `Task` is the general form, like a bubbletea command: the runtime calls
+/// `run` on its own thread of control and delivers the message the returned
+/// future produces. Blocking work goes through `Ctx.pool`. The other variants
+/// are the effects the runtime performs itself.
 ///
-/// `After` fires once, unlike `Sub.Every`. `Read` answers `None` when the file
-/// cannot be read, `Spawn` `None` when the program cannot be run, so an app
-/// handles failure in `update` like any other message.
+/// `Batch` starts its children together; the immediate effects among them run
+/// in the order written. `Sequence` runs its children one after another, each
+/// waiting until the tasks started before it have delivered their messages.
+/// `Quit` stops after the effects written before it; anything after it is
+/// dropped.
 ///
-/// `Print` writes one sanitized line outside the alt screen, so it is still
-/// there after the app quits; the frame is repainted afterwards. `Title` sets
-/// the window title.
+/// `After` fires once, unlike `Sub.Every`. `Read` and `Spawn` hand the tag a
+/// `Result` whose error is the reason as text, so an app handles failure in
+/// `update` like any other message.
+/// `Spawn` hands the terminal to the program until it exits.
+///
+/// `Print` never loses a line: on the alt screen it is kept and written to the
+/// normal screen when the alt screen is left, and inline it is written above
+/// the view at once. `Title` sets the window title.
+///
+/// `Request` hands a named effect to the handler given to `runRequest`; the
+/// handler runs on the loop's thread.
 pub type Cmd[M] =
     | NoCmd
     | Emit(msg: M)
     | Batch(cmds: Array[Cmd[M]])
+    | Sequence(cmds: Array[Cmd[M]])
+    | Task(run: fn(Ctx) -> Future[M])
     | After(ms: i64, tag: pure fn() -> M)
-    | Read(path: String, tag: pure fn(String?) -> M)
-    | Spawn(program: String, args: Array[String], tag: pure fn(Int?) -> M)
+    | Read(path: String, tag: pure fn(Result[String, String]) -> M)
+    | Spawn(program: String, args: Array[String], tag: pure fn(Result[Int, String]) -> M)
+    | Request(kind: String, payload: String, tag: pure fn(RequestResult) -> M)
     | Print(text: String)
     | Title(text: String)
     | Quit
+
+/// What a `Task` runs with: the host when there is one (None under a scripted
+/// backend) and the runtime's pool for blocking work.
+pub type Ctx = {
+    pub host os.Host?
+    pub pool task.BlockingPool
+}
+
+/// What the handler given to `runRequest` answers for a `Cmd.Request`.
+pub type RequestResult =
+    | RequestOk(message: String)
+    | RequestErr(message: String)
 
 /// Something the app wants to hear about for as long as the model says so.
 /// The runtime diffs subscriptions against the previous frame, so nothing has
@@ -74,13 +100,20 @@ pub pure fn mapCmd[A, B](c: Cmd[A], f: escaping pure fn(A) -> B) -> Cmd[B] {
         NoCmd -> Cmd.NoCmd
         Emit(m) -> Cmd.Emit(f(m))
         Batch(cs) -> Cmd.Batch(mapCmds(cs, f))
+        Sequence(cs) -> Cmd.Sequence(mapCmds(cs, f))
+        Task(run) -> Cmd.Task((ctx: Ctx) => mapped(run(ctx), f))
         After(ms, tag) -> Cmd.After(ms, () => f(tag()))
-        Read(path, tag) -> Cmd.Read(path, (text: String?) => f(tag(text)))
-        Spawn(program, args, tag) -> Cmd.Spawn(program, args, (status: Int?) => f(tag(status)))
+        Read(path, tag) -> Cmd.Read(path, (text: Result[String, String]) => f(tag(text)))
+        Spawn(program, args, tag) -> Cmd.Spawn(program, args, (status: Result[Int, String]) => f(tag(status)))
+        Request(kind, payload, tag) -> Cmd.Request(kind, payload, (r: RequestResult) => f(tag(r)))
         Print(text) -> Cmd.Print(text)
         Title(text) -> Cmd.Title(text)
         Quit -> Cmd.Quit
     }
+}
+
+async fn mapped[A, B](work: Future[A], f: escaping pure fn(A) -> B) -> B {
+    f(await work)
 }
 
 pure fn mapSubs[A, B](list: Array[Sub[A]], f: escaping pure fn(A) -> B) -> Array[Sub[B]] {

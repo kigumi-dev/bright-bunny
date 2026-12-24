@@ -1,5 +1,7 @@
 import io from std/io
 import os from std/os
+import task from std/task
+import time from std/time
 import tui from github.com/kigumi-dev/bright-bunny
 import sty from github.com/kigumi-dev/exp/style
 
@@ -13,11 +15,13 @@ type Model = {
 }
 
 type Msg =
-    | Loaded(text: String?)
-    | Finished(status: Int?)
+    | Loaded(text: Result[String, String])
+    | Finished(status: Result[Int, String])
+    | Waited(ms: Int)
     | Ticked
     | Ask
     | Launch
+    | Wait
     | Shout
     | Leave
 
@@ -42,22 +46,25 @@ pure fn update(m: Model, msg: Msg) -> tui.Step[Model, Msg] {
     match msg {
         Ask -> tui.Step {
             model: said(&m, "reading /etc/hostname")
-            cmd: tui.Cmd.Read("/etc/hostname", (text: String?) => Msg.Loaded(text))
+            cmd: tui.Cmd.Read("/etc/hostname", (text: Result[String, String]) => Msg.Loaded(text))
         }
-        Loaded(text) -> tui.still(said(&m, if text is Some(got) {
-            "host: ${firstLine(&got)}"
-        } else {
-            "the file could not be read"
+        Loaded(text) -> tui.still(said(&m, match text {
+            Ok(got) -> "host: ${firstLine(&got)}"
+            Err(why) -> "the file could not be read: ${why}"
         }))
         Launch -> tui.Step {
             model: said(&m, "running stty")
-            cmd: tui.Cmd.Spawn("/bin/sh", Array.of[String]("-c", "stty -a > ${report}"), (status: Int?) => Msg.Finished(status))
+            cmd: tui.Cmd.Spawn("/bin/sh", Array.of[String]("-c", "stty -a > ${report}"), (status: Result[Int, String]) => Msg.Finished(status))
         }
-        Finished(status) -> tui.still(said(&m, if status is Some(code) {
-            "stty left with ${code}; see ${report}"
-        } else {
-            "the program would not run"
+        Finished(status) -> tui.still(said(&m, match status {
+            Ok(code) -> "stty left with ${code}; see ${report}"
+            Err(why) -> "the program would not run: ${why}"
         }))
+        Wait -> tui.Step {
+            model: said(&m, "waiting in a task; keys still work")
+            cmd: tui.Cmd.Task((ctx: tui.Ctx) => pause(800))
+        }
+        Waited(ms) -> tui.still(said(&m, "the task finished after ${ms} ms"))
         Shout -> tui.Step {
             model: said(&m, "printed a line outside the alt screen")
             cmd: tui.Cmd.Print("bright-bunny was here")
@@ -76,6 +83,12 @@ pure fn update(m: Model, msg: Msg) -> tui.Step[Model, Msg] {
     }
 }
 
+/// A task: it waits without holding up the loop, then answers a message.
+async fn pause(ms: Int) -> Msg {
+    await task.sleep(time.Duration.millis(ms))
+    Msg.Waited(ms)
+}
+
 /// `Read` hands over the whole file; a hostname is the first line of it.
 pure fn firstLine(s: &String) -> String {
     let parts = s.split("\n")
@@ -85,11 +98,12 @@ pure fn firstLine(s: &String) -> String {
 pure fn view(m: &Model) -> tui.Node[Msg] {
     let body: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.Node.Text(""), tui.styled(tui.Node.Text("  ${m.log}"), sty.plain().withBold(true)), tui.Node.Text(""), tui.styled(tui.Node.Text("  After has fired ${m.ticks} time(s)"), sty.plain().withDim(true))))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" bright-bunny — effects "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
-    let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" r read   s spawn   p print   q quit "), sty.plain().withDim(true))
+    let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" r read   s spawn   w task   p print   q quit "), sty.plain().withDim(true))
     let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
     screen
         |> tui.onKeyName("r", Msg.Ask)
         |> tui.onKeyName("s", Msg.Launch)
+        |> tui.onKeyName("w", Msg.Wait)
         |> tui.onKeyName("p", Msg.Shout)
         |> tui.onKeyName("q", Msg.Leave)
         |> tui.onKeyName("ctrl+c", Msg.Leave)

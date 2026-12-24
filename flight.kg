@@ -1,0 +1,105 @@
+/// The work a `Cmd.Sequence` is waiting for. Each child of a sequence opens a
+/// group; the tasks, reads, alarms and nested sequences the child starts count
+/// in it, and the rest of the sequence runs once the count is back to zero.
+type Flight[M] = {
+    mut groups Array[Group[M]]
+    mut next Int
+    mut running Int
+}
+
+/// One open group: how much of its work is still out, and, once the child's
+/// own effects have run, the rest of the sequence and the group it belongs to.
+type Group[M] = {
+    id Int
+    mut count Int
+    mut parked Bool
+    mut rest Array[Cmd[M]]
+    mut parent Int
+}
+
+fn flightOf[M]() -> Flight[M] {
+    Flight {
+        groups: Array.empty[Group[M]]()
+        next: 0
+        running: 0
+    }
+}
+
+fn Flight[M].open(mut self) -> Int {
+    let id = self.next
+    self.next = self.next + 1
+    self.groups.push(Group {
+        id: id
+        count: 0
+        parked: false
+        rest: Array.empty[Cmd[M]]()
+        parent: -1
+    })
+    id
+}
+
+fn Flight[M].find(self, id: Int) -> usize? {
+    for i in 0..self.groups.len() {
+        if self.groups.with(i, (g: &Group[M]) => g.id == id) is Some(true) {
+            return Some(i)
+        }
+    }
+    None
+}
+
+/// Counts one more piece of work in group (nothing for -1).
+fn Flight[M].add(mut self, group: Int) {
+    if self.find(group) is Some(at) {
+        let _ = self.groups.withMut(at, (g: &mut Group[M]) => {
+            g.count = g.count + 1
+        })
+    }
+}
+
+fn Flight[M].idle(self, group: Int) -> Bool {
+    if self.find(group) is Some(at) {
+        return !(self.groups.with(at, (g: &Group[M]) => g.count == 0) is Some(false))
+    }
+    true
+}
+
+fn Flight[M].close(mut self, group: Int) {
+    if self.find(group) is Some(at) {
+        let _ = self.groups.takeAt(at)
+    }
+}
+
+/// Keeps the rest of a sequence until group's work is done.
+fn Flight[M].park(mut self, group: Int, rest: Array[Cmd[M]], parent: Int) {
+    let at = self.find(group) || return
+    let was = self.groups.takeAt(at) || return
+    let _ = self.groups.insertAt(at, Group {
+        id: was.id
+        count: was.count
+        parked: true
+        rest: rest
+        parent: parent
+    })
+}
+
+/// One piece of group's work has delivered. When that was the last one and
+/// the rest of the sequence is parked, answers the effect that resumes it.
+fn Flight[M].settle(mut self, group: Int) -> Array[Effect[M]] {
+    let at = self.find(group) || return Array.empty[Effect[M]]()
+    let _ = self.groups.withMut(at, (g: &mut Group[M]) => {
+        g.count = g.count - 1
+    })
+    let ready = self.groups.with(at, (g: &Group[M]) => g.count <= 0 && g.parked) is Some(true)
+    if !ready {
+        return Array.empty[Effect[M]]()
+    }
+    let g = self.groups.takeAt(at) || return Array.empty[Effect[M]]()
+    let Group {
+        id: _
+        count: _
+        parked: _
+        rest: rest
+        parent: parent
+    } = g
+    Array.of[Effect[M]](Effect.Seq(rest, parent, false))
+}

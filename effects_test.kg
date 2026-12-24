@@ -96,14 +96,14 @@ pure fn pingLater() -> Step[FxModel, FxMsg] {
 pure fn readConf() -> Step[FxModel, FxMsg] {
     Step {
         model: zero()
-        cmd: Cmd.Read("conf", (text: String?) => FxMsg.Got(text))
+        cmd: Cmd.Read("conf", (text: Result[String, String]) => FxMsg.Got(kept(text)))
     }
 }
 
 pure fn runTrue() -> Step[FxModel, FxMsg] {
     Step {
         model: zero()
-        cmd: Cmd.Spawn("true", Array.of[String]("-x"), (status: Int?) => FxMsg.Ran(status))
+        cmd: Cmd.Spawn("true", Array.of[String]("-x"), (status: Result[Int, String]) => FxMsg.Ran(kept(status)))
     }
 }
 
@@ -194,14 +194,14 @@ test "the screen is repainted after a child program without clearing it" {
     test.expectEq(w.contains("log=0"), true)?
 }
 
-test "a printed line is written outside the alt screen" {
+test "a printed line waits for the normal screen and is written when the alt screen is left" {
     let s = script(20, 1, fxInputs("q"), 1)
     let _ = runWith(s.clone(), sty.Profile.NoColor, fxApp(printLine))?
     let w = array.join(&s.writes(), "")
-    test.expectEq(w.contains(escape.exitAltScreen().concat("done: 7\r\n").concat(escape.enterAltScreen())), true)?
-    // The frame cache is reset and every row is written again.
+    test.expectEq(w.contains(escape.exitAltScreen().concat("done: 7\r\n")), true)?
     test.expectEq(w.contains("log= pings=0"), true)?
-    test.expectEq(w.contains(escape.clearScreen()), false)?
+    // No trip to the normal screen and back while the app runs.
+    test.expectEq(w.split(escape.enterAltScreen()).len(), 2)?
 }
 
 test "a printed line cannot smuggle a second line in" {
@@ -240,10 +240,10 @@ test "mapCmd lifts what an After will produce" {
 }
 
 test "mapCmd lifts what a Read will produce, path and all" {
-    let child: Cmd[Int] = Cmd.Read("conf", (text: String?) => (text || "").len().toInt() || 0)
+    let child: Cmd[Int] = Cmd.Read("conf", (text: Result[String, String]) => (text || "").len().toInt() || 0)
     let lifted: Cmd[String] = mapCmd(child, (n: Int) => "len=${n}")
     let held = if lifted is Cmd.Read(path, tag) {
-        path == "conf" && tag(Some("abcd")) == "len=4" && tag(None) == "len=0"
+        path == "conf" && tag(Ok("abcd")) == "len=4" && tag(Err("gone")) == "len=0"
     } else {
         false
     }
@@ -251,10 +251,10 @@ test "mapCmd lifts what a Read will produce, path and all" {
 }
 
 test "mapCmd lifts what a Spawn will produce, program and args and all" {
-    let child: Cmd[Int] = Cmd.Spawn("ed", Array.of[String]("-s"), (status: Int?) => status || -1)
+    let child: Cmd[Int] = Cmd.Spawn("ed", Array.of[String]("-s"), (status: Result[Int, String]) => status || -1)
     let lifted: Cmd[String] = mapCmd(child, (n: Int) => "code=${n}")
     let held = if lifted is Cmd.Spawn(program, args, tag) {
-        program == "ed" && (args.get(0) || "") == "-s" && tag(Some(2)) == "code=2" && tag(None) == "code=-1"
+        program == "ed" && (args.get(0) || "") == "-s" && tag(Ok(2)) == "code=2" && tag(Err("gone")) == "code=-1"
     } else {
         false
     }
@@ -377,7 +377,7 @@ type OrderMsg =
 pure fn orderInit() -> Step[OrderModel, OrderMsg] {
     Step {
         model: OrderModel { log: "" }
-        cmd: Cmd.Batch(Array.of[Cmd[OrderMsg]](Cmd.Spawn("true", Array.empty[String](), (s: Int?) => OrderMsg.Mark("S")), Cmd.Emit(OrderMsg.Mark("E"))))
+        cmd: Cmd.Batch(Array.of[Cmd[OrderMsg]](Cmd.Spawn("true", Array.empty[String](), (s: Result[Int, String]) => OrderMsg.Mark("S")), Cmd.Emit(OrderMsg.Mark("E"))))
     }
 }
 
@@ -421,7 +421,7 @@ type LoopMsg = | Again(text: String?)
 pure fn loopInit() -> Step[LoopModel, LoopMsg] {
     Step {
         model: LoopModel { n: 0 }
-        cmd: Cmd.Read("conf", (t: String?) => LoopMsg.Again(t))
+        cmd: Cmd.Read("conf", (t: Result[String, String]) => LoopMsg.Again(kept(t)))
     }
 }
 
@@ -431,7 +431,7 @@ pure fn loopStep(m: LoopModel, msg: LoopMsg) -> Step[LoopModel, LoopMsg] {
             let _ = t
             Step {
                 model: LoopModel { n: m.n + 1 }
-                cmd: Cmd.Read("conf", (t2: String?) => LoopMsg.Again(t2))
+                cmd: Cmd.Read("conf", (t2: Result[String, String]) => LoopMsg.Again(kept(t2)))
             }
         }
     }
@@ -456,4 +456,11 @@ test "a Read that answers with another Read stops at the budget" {
         subs: loopSubs
     })
     test.expectEq(out is Err(_), true)?
+}
+
+pure fn kept[T](r: Result[T, String]) -> T? {
+    match r {
+        Ok(v) -> Some(v)
+        Err(_) -> None
+    }
 }

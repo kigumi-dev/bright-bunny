@@ -222,6 +222,7 @@ pure fn collect[M](n: &Node[M], cols: Int, rows: Int, reserved: Array[String], f
         Flex(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Styled(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Cursor(_, _, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Screen(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Bordered(_, _, kid) -> {
             let slot = inner(cols, rows)
             collectKid(kid, slot.cols, slot.rows, reserved, focused, lk)

@@ -58,6 +58,7 @@ pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
         Inert(kid) -> drawOnly(kid, cols, rows, lk)
         Reserve(names, kid) -> drawOnly(kid, cols, rows, lk)
         Cursor(dx, dy, kid) -> drawOnly(kid, cols, rows, lk)
+        Screen(mode, kid) -> drawOnly(kid, cols, rows, lk)
         Sized(build) -> {
             let child = build(cols, rows)
             draw(&child, cols, rows, lk)
@@ -530,6 +531,7 @@ pure fn sizing[M](n: &Node[M]) -> Sizing {
         Inert(kid) -> through(kid)
         Reserve(names, kid) -> through(kid)
         Cursor(dx, dy, kid) -> through(kid)
+        Screen(mode, kid) -> through(kid)
         Text(s) -> Sizing.Auto
         Wrapped(s, opts) -> Sizing.Auto
         Ansi(s) -> Sizing.Auto
@@ -590,6 +592,7 @@ pure fn outerSize[M](n: &Node[M], axis: Axis, cross: Int, lk: Look) -> Int {
         Inert(kid) -> outerSizeKid(kid, axis, cross, lk)
         Reserve(names, kid) -> outerSizeKid(kid, axis, cross, lk)
         Cursor(dx, dy, kid) -> outerSizeKid(kid, axis, cross, lk)
+        Screen(mode, kid) -> outerSizeKid(kid, axis, cross, lk)
         Bordered(b, edge, kid) -> outerSizeKid(kid, axis, math.max(0, cross - 2), lk) + 2
         Sized(build) -> 0
     }
@@ -766,6 +769,7 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -
             col: x + math.min(math.max(0, dx), cols - 1)
             row: y + math.min(math.max(0, dy), rows - 1)
         })
+        Screen(mode, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Sized(build) -> {
             let child = build(cols, rows)
             spotIn(&child, x, y, cols, rows, lk)

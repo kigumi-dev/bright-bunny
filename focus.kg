@@ -43,6 +43,7 @@ pure fn stopsAt[M](n: &Node[M], cols: Int, rows: Int) -> Array[Bool] {
         Focus(on, kid) -> Array.of(on)
         Inert(kid) -> Array.empty[Bool]()
         Wrapped(s, opts) -> Array.empty[Bool]()
+        Screen(mode, kid) -> stopsKid(kid, cols, rows)
         Sized(build) -> {
             let child = build(cols, rows)
             stopsAt(&child, cols, rows)

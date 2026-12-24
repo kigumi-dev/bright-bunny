@@ -497,17 +497,23 @@ test "the cursor is turned on once, not on every frame" {
     let _ = runWith(s.clone(), sty.Profile.NoColor, fmlAppWith(fmlView))?
     let mut shown = 0
     for w in s.writes() {
-        if w.contains("\u{1b}[?25h") {
+        if w.contains("\u{1b}[?25h") && !w.contains("\u{1b}[?1049") {
             shown = shown + 1
         }
     }
     test.expectEq(shown, 1)?
 }
 
-test "a view that asks for no cursor writes no cursor escape at all" {
+test "a view that asks for no cursor writes no cursor escape between entering and leaving" {
     let s = script(10, 2, fmlBytes("q"), 1)
     let _ = runWith(s.clone(), sty.Profile.NoColor, fmlAppWith(bareView))?
-    test.expectEq(array.join(&s.writes(), "").contains("\u{1b}[?25"), false)?
+    let mut toggled = 0
+    for w in s.writes() {
+        if w.contains("\u{1b}[?25") && !w.contains("\u{1b}[?1049") {
+            toggled = toggled + 1
+        }
+    }
+    test.expectEq(toggled, 0)?
 }
 
 test "the cursor is hidden again when the view stops asking for it" {

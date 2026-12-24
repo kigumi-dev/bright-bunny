@@ -1,65 +1,251 @@
+import alloc from std/alloc
 import math from std/math
 import os from std/os
-import text from std/text
+import {Path} from std/path
+import sync from std/sync
+import task from std/task
+import time from std/time
 import escape from github.com/kigumi-dev/exp/ansi
 import keys from github.com/kigumi-dev/exp/ansi
+import fit from github.com/kigumi-dev/exp/ansi
 import sty from github.com/kigumi-dev/exp/style
 import term from github.com/kigumi-dev/exp/term
 
 const idleMs: Int = 50
+const busyMs: Int = 10
+const inboxMs: Int = 16
 const escapeFlushMs: i64 = 25
 const pasteQuietMs: i64 = 100
 const emitBudget: Int = 10000
+const poolSlots: usize = 64
 const pushTitle: String = "\u{1b}[22;0t"
 const popTitle: String = "\u{1b}[23;0t"
 
 const maxI64: i64 = 9223372036854775807
 const minI64: i64 = -9223372036854775807 - 1
 
+/// How ambiguous-width characters are measured: from the environment
+/// (`RUNEWIDTH_EASTASIAN=1` means two cells, as go-runewidth reads it), or
+/// fixed.
+pub type AmbiguousFrom =
+    | FromEnv
+    | Narrow
+    | Wide
+
+/// How a program meets the terminal, in the spirit of bubbletea's program
+/// options. `screen` is the default the view can override with `altScreen` or
+/// `inline`; `input` and `output` choose the devices, so a program whose stdin
+/// or stdout is redirected can still draw on `/dev/tty`; `inbox` receives
+/// messages sent from outside the program, like bubbletea's `Program.Send`.
+pub type Options[M] = {
+    pub mut screen ScreenMode
+    pub mut input term.InputFrom
+    pub mut output term.OutputTo
+    pub mut inbox sync.Receiver[M]?
+    pub mut ambiguous AmbiguousFrom
+}
+
+/// The alt screen, input from stdin or `/dev/tty` when stdin is redirected,
+/// output to stdout, no inbox, ambiguous width from the environment.
+pub pure fn options[M]() -> Options[M] {
+    Options {
+        screen: ScreenMode.AltScreen
+        input: term.InputFrom.AutoInput
+        output: term.OutputTo.StdoutOutput
+        inbox: None
+        ambiguous: AmbiguousFrom.FromEnv
+    }
+}
+
 /// Runs the app on a real terminal until it quits or is interrupted, and
 /// answers the model it ended with.
 ///
 /// SIGINT and SIGTERM end the loop normally, so the terminal is restored.
-/// SIGHUP is not a loop signal because std/os does not expose it; exp/term's
-/// fatal-signal hook restores the UI modes and termios instead.
+/// SIGHUP is left to exp/term's fatal-signal hook, which restores the UI modes
+/// and termios. Quitting waits for blocking work a `Task` started, since it
+/// cannot be interrupted.
 pub fn run[Model, M](host: os.Host, app: App[Model, M]) -> Model! {
     let start = (app.init)()
-    runOnHost(host, app, start)
+    runOnHost(host, app, start, options(), rejectRequest)
 }
 
 /// Like `run`, but starts from a caller-built `Step`, so move-only initial
 /// data can be handed to the app without capturing it in `app.init`.
 pub fn runStep[Model, M](host: os.Host, app: App[Model, M], start: Step[Model, M]) -> Model! {
-    runOnHost(host, app, start)
+    runOnHost(host, app, start, options(), rejectRequest)
 }
 
-fn runOnHost[Model, M](host: os.Host, app: App[Model, M], start: Step[Model, M]) -> Model! {
-    let tty = term.open()?
-    let signals = host.signals()
-    let interrupt = signals.watch(os.Signal.Interrupt)?
-    let terminate = signals.watch(os.Signal.Terminate)?
-    let resize = signals.watch(os.Signal.WindowChange)?
+/// Like `runStep`, with options.
+pub fn runOptions[Model, M](host: os.Host, app: App[Model, M], start: Step[Model, M], opts: Options[M]) -> Model! {
+    runOnHost(host, app, start, opts, rejectRequest)
+}
 
-    term.write(host, pushTitle.concat(escape.enterAltScreen()).concat(escape.hideCursor()).concat(escape.enableBracketedPaste()))?
-    defer restore(host)
-
-    let outcome = runLoop(live(host), sty.detect(host), app, start)
-    _ = tty.size()
-    outcome
+/// Like `run`, with a handler for `Cmd.Request`.
+pub fn runRequest[Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](host: os.Host, app: App[Model, M], handler: H) -> Model! {
+    let start = (app.init)()
+    runOnHost(host, app, start, options(), handler)
 }
 
 /// Runs the app against any backend, answering the model it ended with.
 pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M]) -> Model! {
     let start = (app.init)()
-    runLoop(b, profile, app, start)
+    loopBody(b, lookFor(profile), app, start, options(), None, rejectRequest)
 }
 
 /// Like `runWith`, with the initial step supplied by the caller.
 pub fn runWithStep[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M], start: Step[Model, M]) -> Model! {
-    runLoop(b, profile, app, start)
+    loopBody(b, lookFor(profile), app, start, options(), None, rejectRequest)
 }
 
-fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M], start: Step[Model, M]) -> Model! {
+/// Like `runWithStep`, with a look and options. `opts.input` and `opts.output`
+/// are the backend's business and are not used here.
+pub fn runWithOptions[B: Backend, Model, M](b: B, lk: Look, app: App[Model, M], start: Step[Model, M], opts: Options[M]) -> Model! {
+    loopBody(b, lk, app, start, opts, None, rejectRequest)
+}
+
+/// Like `runWith`, with a handler for `Cmd.Request`.
+pub fn runWithRequest[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](b: B, profile: sty.Profile, app: App[Model, M], handler: H) -> Model! {
+    let start = (app.init)()
+    loopBody(b, lookFor(profile), app, start, options(), None, handler)
+}
+
+fn rejectRequest(kind: String, payload: String) -> RequestResult {
+    _ = kind
+    _ = payload
+    RequestResult.RequestErr("no request handler is installed")
+}
+
+fn runOnHost[Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](host: os.Host, app: App[Model, M], start: Step[Model, M], opts: Options[M], handler: H) -> Model! {
+    let b = openLive(host, opts.input, opts.output)?
+    let lk = Look {
+        profile: sty.detect(host)
+        width: widthFrom(host, opts.ambiguous)
+    }
+    loopBody(b, lk, app, start, opts, Some(host), handler)
+}
+
+fn widthFrom(host: os.Host, from: AmbiguousFrom) -> fit.WidthOpts {
+    let wide = match from {
+        FromEnv -> (host.env("RUNEWIDTH_EASTASIAN") || "") == "1"
+        Narrow -> false
+        Wide -> true
+    }
+    let ambiguous = if wide {
+        fit.Ambiguous.Wide
+    } else {
+        fit.Ambiguous.Narrow
+    }
+    fit.WidthOpts { ambiguous: ambiguous }
+}
+
+/// Paints a request's progress on the bottom row of a live terminal whose
+/// output is stdout.
+pub fn paintProgressHost(host: os.Host, label: String, done: u64, total: u64) {
+    let sz = term.sizeChecked() || term.Size {
+        cols: 80
+        rows: 24
+    }
+    let row = if sz.rows > 0 {
+        sz.rows - 1
+    } else {
+        0
+    }
+    let line = progressBar(label, done, total, sz.cols, sty.detect(host))
+    let _ = term.write(host, escape.moveTo(row, 0).concat(escape.clearLine()).concat(line))
+}
+
+/// A one-line progress bar fitted to cols.
+pub pure fn progressBar(label: String, done: u64, total: u64, cols: Int, p: sty.Profile) -> String {
+    let pct: Int = if total > 0 {
+        ((done * 100) / total).toInt() || 0
+    } else {
+        0
+    }
+    let barWidth: Int = if cols > 64 {
+        24
+    } else if cols > 40 {
+        14
+    } else {
+        6
+    }
+    let filled = if total > 0 {
+        ((done * (barWidth.toU64() || 0)) / total).toInt() || 0
+    } else {
+        0
+    }
+    let shown = math.min(math.max(0, filled), barWidth)
+    let bar = "#".repeat(shown.toUsize() || 0).concat(".".repeat((barWidth - shown).toUsize() || 0))
+    let fitted = fit.padRight(&"  ${label}  [${bar}]  ${pct}%", cols)
+    let st = sty.plain().withFg(sty.Color.Indexed(51)).withBold(true)
+    let open = st.open(p)
+    if open == "" {
+        return fitted
+    }
+    open.concat(fitted).concat(st.close(p))
+}
+
+/// A message a task produced, and the sequence group it belongs to (-1 for
+/// none).
+type Landed[M] = {
+    msg M
+    group Int
+}
+
+async fn land[M](work: Future[M], done: alloc.Shared[Array[Landed[M]]], group: Int) {
+    let m = await work
+    done.withMut(move (q: &mut Array[Landed[M]]) => {
+        q.push(Landed {
+            msg: m
+            group: group
+        })
+    })
+}
+
+/// A result with its error as text, the form `update` can take: an `Error`
+/// value cannot be dropped or read in pure code.
+fn asText[T](r: T!) -> Result[T, String] {
+    match r {
+        Ok(v) -> Ok(v)
+        Err(e) -> Err(e.message())
+    }
+}
+
+/// The text of a file, read on a pool thread. The error crosses back as text
+/// because an `Error` value may not move between threads.
+fn readOnThread(host: os.Host, path: String) -> Result[String, String] {
+    let p = match Path.fromString(path) {
+        Ok(p) -> p
+        Err(e) -> return Err(e.message())
+    }
+    match host.files().read(p) {
+        Ok(text) -> Ok(text)
+        Err(e) -> Err(e.message())
+    }
+}
+
+async fn loadOnPool[M](pool: task.BlockingPool, host: os.Host, path: String, tag: pure fn(Result[String, String]) -> M) -> M {
+    let pending = match pool.run(move () => readOnThread(host, path)) {
+        Ok(f) -> f
+        Err(e) -> return tag(Err(e.message()))
+    }
+    tag(await pending)
+}
+
+fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](b: B, lk: Look, app: App[Model, M], start: Step[Model, M], opts: Options[M], host: os.Host?, handler: H) -> Model! {
+    let Options {
+        screen: defaultMode
+        input: _
+        output: _
+        inbox: givenInbox
+        ambiguous: _
+    } = opts
+    let mut inbox = givenInbox
+    let exec = task.currentThreadExecutor()
+    let driver = exec.driver(() => {})
+    let pool = task.BlockingPool.new(poolSlots)
+    let done = alloc.Shared.new(Array.empty[Landed[M]]())
+    let mut flight = flightOf[M]()
+
     let Step {
         model: initModel
         cmd: initCmd
@@ -67,7 +253,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
     let mut model = initModel
     let mut alarms = Array.empty[Alarm[M]]()
     let mut fx = Array.empty[Effect[M]]()
-    let first = expand(initCmd, b.nowMs())
+    let first = expand(initCmd, b.nowMs(), -1)
     alarms.appendAll(first.alarms)
     fx.appendAll(first.effects)
     let mut requested = first.stop
@@ -76,20 +262,19 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
     let mut repaint = false
     let mut dirty = true
     let mut size = initialSize(&b)
-    let mut frame = Array.empty[String]()
-    let mut caret = Caret {
-        shown: false
-        col: 0
-        row: 0
-    }
     let mut view = (app.view)(&model)
-    let mut hs = handlers(&view, size.cols, size.rows)
+    let mut shown = display(screenOf(&view) || defaultMode)
     let mut pending = "".toBytes()
     let mut pendingAt: i64 = -1
     let mut holdingEscape = false
     let mut escapeAt: i64 = 0
     let initialSubs = (app.subs)(&model)
     let mut timers = schedule(&flatten(&initialSubs), &Array.empty[Timer](), b.nowMs())
+
+    b.write(pushTitle)?
+    defer(fail) abandon(&b, &mut shown)
+    shown.enter(&b)?
+    let mut hs = handlersLook(&view, size.cols, viewRows(shown.mode, &view, &size, lk), lk)
 
     if !requested {
         let Outcome {
@@ -107,35 +292,41 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
     for !stop && !interrupted {
         let mut spent = 0
         for fx.len() > 0 && !stop && !interrupted {
-            let round = fx
-            fx = Array.empty[Effect[M]]()
-            for e in round {
-                if stop || interrupted {
-                    break
+            if spent >= emitBudget {
+                return Err(Runaway { spent: spent })
+            }
+            spent = spent + 1
+            let e = fx.takeAt(0) || Effect.Stop
+            match e {
+                Emit(msg) -> {
+                    let Outcome {
+                        model: nextModel
+                        quit: nextQuit
+                        alarms: nextAlarms
+                        effects: nextEffects
+                    } = advance(app, model, msg, b.nowMs())?
+                    model = nextModel
+                    requested = requested || nextQuit
+                    alarms.appendAll(nextAlarms)
+                    fx.appendAll(nextEffects)
+                    dirty = true
                 }
-                if spent >= emitBudget {
-                    return Err(Runaway { spent: spent })
-                }
-                spent = spent + 1
-                match e {
-                    Emit(msg) -> {
-                        let Outcome {
-                            model: nextModel
-                            quit: nextQuit
-                            alarms: nextAlarms
-                            effects: nextEffects
-                        } = advance(app, model, msg, b.nowMs())?
-                        model = nextModel
-                        requested = requested || nextQuit
-                        alarms.appendAll(nextAlarms)
-                        fx.appendAll(nextEffects)
-                        dirty = true
+                Start(run, group) -> {
+                    flight.add(group)
+                    flight.running = flight.running + 1
+                    let ctx = Ctx {
+                        host: host
+                        pool: pool
                     }
-                    Load(path, tag) -> {
-                        let got = match b.readFile(path) {
-                            Ok(text) -> Some(text)
-                            Err(_) -> None
-                        }
+                    driver.spawn(land(run(ctx), done.clone(), group))
+                }
+                Load(path, tag, group) -> {
+                    if host is Some(h) {
+                        flight.add(group)
+                        flight.running = flight.running + 1
+                        driver.spawn(land(loadOnPool(pool, h, path, tag), done.clone(), group))
+                    } else {
+                        let got = asText(b.readFile(path))
                         let Outcome {
                             model: loadedModel
                             quit: loadedQuit
@@ -148,35 +339,79 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
                         fx.appendAll(loadedEffects)
                         dirty = true
                     }
-                    Launch(program, args, tag) -> {
-                        let got = match b.exec(program, args) {
-                            Ok(status) -> Some(status)
-                            Err(_) -> None
+                }
+                Launch(program, args, tag) -> {
+                    shown.handOver(&b)?
+                    let got = asText(b.exec(program, args))
+                    shown.enter(&b)?
+                    repaint = true
+                    let Outcome {
+                        model: ranModel
+                        quit: ranQuit
+                        alarms: ranAlarms
+                        effects: ranEffects
+                    } = advance(app, model, tag(got), b.nowMs())?
+                    model = ranModel
+                    requested = requested || ranQuit
+                    alarms.appendAll(ranAlarms)
+                    fx.appendAll(ranEffects)
+                    dirty = true
+                }
+                Ask(kind, payload, tag) -> {
+                    let answer = handler(kind, payload)
+                    let Outcome {
+                        model: askedModel
+                        quit: askedQuit
+                        alarms: askedAlarms
+                        effects: askedEffects
+                    } = advance(app, model, tag(answer), b.nowMs())?
+                    model = askedModel
+                    requested = requested || askedQuit
+                    alarms.appendAll(askedAlarms)
+                    fx.appendAll(askedEffects)
+                    dirty = true
+                }
+                Say(text) -> {
+                    if shown.print(&b, text)? {
+                        repaint = true
+                    }
+                }
+                Name(text) -> {
+                    b.write(escape.setTitle(text))?
+                }
+                Seq(cmds, parent, fresh) -> {
+                    if fresh {
+                        flight.add(parent)
+                    }
+                    let mut rest = cmds
+                    let head = rest.takeAt(0)
+                    if head is Some(c) {
+                        let g = flight.open()
+                        let ex = expand(c, b.nowMs(), g)
+                        for i in 0..ex.alarms.len() {
+                            flight.add(g)
                         }
-                        repaint = true
-                        let Outcome {
-                            model: ranModel
-                            quit: ranQuit
-                            alarms: ranAlarms
-                            effects: ranEffects
-                        } = advance(app, model, tag(got), b.nowMs())?
-                        model = ranModel
-                        requested = requested || ranQuit
-                        alarms.appendAll(ranAlarms)
-                        fx.appendAll(ranEffects)
-                        dirty = true
+                        alarms.appendAll(move ex.alarms)
+                        let mut front = move ex.effects
+                        front.push(Effect.Wait(g, rest, parent))
+                        front.appendAll(fx)
+                        fx = front
+                    } else {
+                        fx.appendAll(flight.settle(parent))
                     }
-                    Say(text) -> {
-                        let line = escape.exitAltScreen().concat(tame(&text)).concat("\r\n")
-                        b.write(line.concat(escape.enterAltScreen()).concat(escape.hideCursor()))?
-                        repaint = true
+                }
+                Wait(g, rest, parent) -> {
+                    if flight.idle(g) {
+                        flight.close(g)
+                        let mut front = Array.of[Effect[M]](Effect.Seq(rest, parent, false))
+                        front.appendAll(fx)
+                        fx = front
+                    } else {
+                        flight.park(g, rest, parent)
                     }
-                    Name(text) -> {
-                        b.write(escape.setTitle(text))?
-                    }
-                    Stop -> {
-                        stop = true
-                    }
+                }
+                Stop -> {
+                    stop = true
                 }
             }
         }
@@ -185,31 +420,91 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
             break
         }
 
+        let want = screenOf(&view) || defaultMode
+        if !sameMode(want, shown.mode) {
+            shown.leave(&b)?
+            shown.mode = want
+            shown.enter(&b)?
+            repaint = true
+        }
         if repaint {
             repaint = false
-            frame = Array.empty[String]()
-            caret = Caret {
-                shown: false
-                col: 0
-                row: 0
-            }
+            shown.forget()
             dirty = true
         }
-
         if dirty {
             view = (app.view)(&model)
-            hs = handlers(&view, size.cols, size.rows)
-            let Frame {
-                lines: nextFrame
-                wrote: wrote
-            } = paint(&b, &view, &size, frame, profile)?
-            frame = nextFrame
-            caret = place(&b, cursorOf(&view, size.cols, size.rows), caret, wrote)?
+            shown.paint(&b, &view, &size, lk)?
+            hs = handlersLook(&view, size.cols, viewRows(shown.mode, &view, &size, lk), lk)
             dirty = false
+        }
+
+        let polled = driver.poll()
+        let landed = done.replace(Array.empty[Landed[M]]())
+        for item in landed {
+            flight.running = flight.running - 1
+            let Landed {
+                msg: msg
+                group: group
+            } = item
+            if !requested {
+                let Outcome {
+                    model: nextModel
+                    quit: nextQuit
+                    alarms: nextAlarms
+                    effects: nextEffects
+                } = advance(app, model, msg, b.nowMs())?
+                model = nextModel
+                requested = requested || nextQuit
+                alarms.appendAll(nextAlarms)
+                fx.appendAll(nextEffects)
+                dirty = true
+            }
+            fx.appendAll(flight.settle(group))
+        }
+        if inbox is Some(_) {
+            let mut rx = inbox.take()
+            if rx is Some(r) {
+                let mut live = r
+                for !requested {
+                    let next = live.tryRecv()
+                    let msg = next || break
+                    let Outcome {
+                        model: nextModel
+                        quit: nextQuit
+                        alarms: nextAlarms
+                        effects: nextEffects
+                    } = advance(app, model, msg, b.nowMs())?
+                    model = nextModel
+                    requested = requested || nextQuit
+                    alarms.appendAll(nextAlarms)
+                    fx.appendAll(nextEffects)
+                    dirty = true
+                }
+                inbox = Some(live)
+            }
+        }
+        if fx.len() > 0 || dirty {
+            continue
         }
 
         let now = b.nowMs()
         let mut wait = waitMs(&timers, &alarms, now)
+        if flight.running > 0 {
+            wait = math.min(wait, busyMs)
+        }
+        if inbox is Some(_) {
+            wait = math.min(wait, inboxMs)
+        }
+        if polled is task.Poll.Ready {
+            wait = 0
+        }
+        if polled is task.Poll.Stalled(next) {
+            if next is Some(deadline) {
+                let left = clampI128(deadline.since(time.Instant.now()).asMillis().toI128())
+                wait = math.max(0, math.min(wait, left))
+            }
+        }
         if holdingEscape {
             let left = escapeAt - now
             if left < wait {
@@ -279,7 +574,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
                 fx.appendAll(nextEffects)
                 dirty = true
                 view = (app.view)(&model)
-                hs = handlers(&view, size.cols, size.rows)
+                hs = handlersLook(&view, size.cols, viewRows(shown.mode, &view, &size, lk), lk)
             }
         }
 
@@ -297,8 +592,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
                 }
                 Err(_) -> {}
             }
-            frame = Array.empty[String]()
-            b.write(escape.clearScreen())?
+            shown.resized(&b)?
             let Outcome {
                 model: grownModel
                 quit: grownQuit
@@ -335,7 +629,7 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
             let Rang {
                 model: rungModel
                 quit: rungQuit
-                fired: rungFired
+                groups: rungGroups
                 alarms: keptAlarms
                 effects: rungEffects
             } = fireAlarms(app, model, b.nowMs(), alarms)?
@@ -343,17 +637,30 @@ fn runLoop[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M],
             requested = rungQuit
             alarms = keptAlarms
             fx.appendAll(rungEffects)
-            if rungFired {
+            if rungGroups.len() > 0 {
                 dirty = true
+            }
+            for g in rungGroups {
+                fx.appendAll(flight.settle(g))
             }
         }
     }
+    shown.leave(&b)?
+    b.write(popTitle)?
+    // Closing the driver waits for blocking jobs, so the terminal goes back first.
+    release(b)
+    for driver.closeWithin(time.Duration.seconds(1)) is Err(_) {}
     Ok(model)
 }
 
-fn restore(host: os.Host) {
-    let tail = escape.disableBracketedPaste().concat(escape.showCursor()).concat(escape.exitAltScreen()).concat(popTitle)
-    let _ = term.write(host, tail)
+/// Puts the terminal back after the loop failed part way.
+fn abandon[B: Backend](b: &B, shown: &mut Display) {
+    shown.abort(b)
+    let _ = b.write(popTitle)
+}
+
+fn release[B: Backend](b: B) {
+    let _ = b
 }
 
 fn defaultSize() -> term.Size {
@@ -410,26 +717,26 @@ fn fireResize[Model, M](app: App[Model, M], model: Model, size: term.Size, now: 
 type Rang[Model, M] = {
     model Model
     quit Bool
-    fired Bool
+    groups Array[Int]
     alarms Array[Alarm[M]]
     effects Array[Effect[M]]
 }
 
 /// Fires the one-shot `After` commands whose deadline has passed, dropping
-/// each as it fires.
+/// each as it fires. `groups` lists the sequence group of each one that fired.
 fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[Alarm[M]]) -> Rang[Model, M]! {
     let mut keep = Array.empty[Alarm[M]]()
     let mut acc = model
     let mut stop = false
-    let mut fired = false
+    let mut groups = Array.empty[Int]()
     let mut effects = Array.empty[Effect[M]]()
     for a in was {
         match a {
-            At(at, tag) -> {
+            At(at, tag, group) -> {
                 if stop || now < at {
-                    keep.push(Alarm.At(at, tag))
+                    keep.push(Alarm.At(at, tag, group))
                 } else {
-                    fired = true
+                    groups.push(group)
                     let Outcome {
                         model: nextModel
                         quit: nextStop
@@ -447,7 +754,7 @@ fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[A
     Ok(Rang {
         model: acc
         quit: stop
-        fired: fired
+        groups: groups
         alarms: keep
         effects: effects
     })
@@ -619,7 +926,7 @@ pure fn waitMs[M](timers: &Array[Timer], alarms: &Array[Alarm[M]], now: i64) -> 
 
 pure fn alarmLeft[M](a: &Alarm[M], now: i64) -> Int {
     match a {
-        At(at, tag) -> clampI128(at.toI128() - now.toI128())
+        At(at, tag, group) -> clampI128(at.toI128() - now.toI128())
     }
 }
 
@@ -657,14 +964,22 @@ pure fn escapePending(buf: &Bytes) -> Bool {
     first == 0x1b || first == 0x9b || first == 0x9d || first == 0x90 || first == 0x98 || first == 0x9e || first == 0x9f
 }
 
-type Alarm[M] = | At(at: i64, tag: pure fn() -> M)
+/// A one-shot `Cmd.After` waiting for its deadline, with its sequence group.
+type Alarm[M] = | At(at: i64, tag: pure fn() -> M, group: Int)
 
+/// What the loop has to do, in order. `Start` and `Load` belong to a sequence
+/// group (-1 for none); `Seq` runs a `Cmd.Sequence` one child at a time, and
+/// `Wait` holds the rest of it until the child's group has delivered.
 type Effect[M] =
-    | Load(path: String, tag: pure fn(String?) -> M)
-    | Launch(program: String, args: Array[String], tag: pure fn(Int?) -> M)
+    | Emit(msg: M)
+    | Start(run: fn(Ctx) -> Future[M], group: Int)
+    | Load(path: String, tag: pure fn(Result[String, String]) -> M, group: Int)
+    | Launch(program: String, args: Array[String], tag: pure fn(Result[Int, String]) -> M)
+    | Ask(kind: String, payload: String, tag: pure fn(RequestResult) -> M)
     | Say(text: String)
     | Name(text: String)
-    | Emit(msg: M)
+    | Seq(cmds: Array[Cmd[M]], parent: Int, fresh: Bool)
+    | Wait(group: Int, rest: Array[Cmd[M]], parent: Int)
     | Stop
 
 type Outcome[Model, M] = {
@@ -698,7 +1013,7 @@ fn advance[Model, M](app: App[Model, M], model: Model, msg: M, now: i64) -> Outc
         stop: exStop
         alarms: exAlarms
         effects: exEffects
-    } = expand(stepCmd, now)
+    } = expand(stepCmd, now, -1)
     Ok(Outcome {
         model: stepModel
         quit: exStop
@@ -707,9 +1022,10 @@ fn advance[Model, M](app: App[Model, M], model: Model, msg: M, now: i64) -> Outc
     })
 }
 
-/// Expands a command into effects in the order it was written. `Quit` is a
-/// stop marker after everything before it; commands after it are dropped.
-pure fn expand[M](cmd: Cmd[M], now: i64) -> Expanded[M] {
+/// Expands a command into effects in the order it was written, with the work
+/// it starts counted in group. `Quit` is a stop marker after everything before
+/// it; commands after it are dropped.
+pure fn expand[M](cmd: Cmd[M], now: i64, group: Int) -> Expanded[M] {
     let mut alarms = Array.empty[Alarm[M]]()
     let mut effects = Array.empty[Effect[M]]()
     let mut stop = false
@@ -725,7 +1041,7 @@ pure fn expand[M](cmd: Cmd[M], now: i64) -> Expanded[M] {
                 if stop {
                     break
                 }
-                let ex = expand(c, now)
+                let ex = expand(c, now, group)
                 alarms.appendAll(ex.alarms)
                 effects.appendAll(ex.effects)
                 if ex.stop {
@@ -733,9 +1049,12 @@ pure fn expand[M](cmd: Cmd[M], now: i64) -> Expanded[M] {
                 }
             }
         }
-        After(ms, tag) -> alarms.push(Alarm.At(satAdd(now, ms), tag))
-        Read(path, tag) -> effects.push(Effect.Load(path, tag))
+        Sequence(cs) -> effects.push(Effect.Seq(cs, group, true))
+        Task(run) -> effects.push(Effect.Start(run, group))
+        After(ms, tag) -> alarms.push(Alarm.At(satAdd(now, ms), tag, group))
+        Read(path, tag) -> effects.push(Effect.Load(path, tag, group))
         Spawn(program, args, tag) -> effects.push(Effect.Launch(program, args, tag))
+        Request(kind, payload, tag) -> effects.push(Effect.Ask(kind, payload, tag))
         Print(text) -> effects.push(Effect.Say(text))
         Title(text) -> effects.push(Effect.Name(text))
     }
@@ -744,67 +1063,4 @@ pure fn expand[M](cmd: Cmd[M], now: i64) -> Expanded[M] {
         alarms: alarms
         effects: effects
     }
-}
-
-type Caret = {
-    shown Bool
-    col Int
-    row Int
-}
-
-fn place[B: Backend](b: &B, spot: Spot?, was: Caret, painted: Bool) -> Caret! {
-    if spot is Some(sp) {
-        let here = was.shown && was.col == sp.col && was.row == sp.row
-        if here && !painted {
-            return Ok(was)
-        }
-        let lead = if was.shown {
-            ""
-        } else {
-            escape.showCursor()
-        }
-        b.write(escape.moveTo(sp.row, sp.col).concat(lead))?
-        return Ok(Caret {
-            shown: true
-            col: sp.col
-            row: sp.row
-        })
-    }
-    if was.shown {
-        b.write(escape.hideCursor())?
-    }
-    Ok(Caret {
-        shown: false
-        col: was.col
-        row: was.row
-    })
-}
-
-type Frame = {
-    lines Array[String]
-    wrote Bool
-}
-
-fn paint[B: Backend, M](b: &B, view: &Node[M], size: &term.Size, prev: Array[String], p: sty.Profile) -> Frame! {
-    let next = render(view, size.cols, size.rows, p)
-    let mut out = text.StringBuilder.new()
-    let mut i: usize = 0
-    for i < next.len() {
-        let line = next.get(i) || ""
-        let was = prev.get(i) || ""
-        if line != was || prev.len() == 0 {
-            out.push(escape.moveTo(i.toInt() || 0, 0))
-            out.push(line)
-        }
-        i = i + 1
-    }
-    let payload = out.freeze()?
-    let wrote = payload.len() > 0
-    if wrote {
-        b.write(payload)?
-    }
-    Ok(Frame {
-        lines: next
-        wrote: wrote
-    })
 }

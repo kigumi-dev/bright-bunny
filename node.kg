@@ -22,6 +22,13 @@ pub type Node[M] =
     | Cursor(dx: Int, dy: Int, kid: alloc.Box[Node[M]])
     | Sized(build: pure fn(Int, Int) -> Node[M])
     | Wrapped(s: String, opts: ansi.WrapOpts)
+    | Screen(mode: ScreenMode, kid: alloc.Box[Node[M]])
+
+/// Where the view is drawn: on the alt screen, or inline below the cursor in
+/// the normal screen, which keeps the scrollback.
+pub type ScreenMode =
+    | AltScreen
+    | Inline
 
 /// An empty view.
 pub pure fn empty[M]() -> Node[M] {
@@ -127,6 +134,17 @@ pub pure fn wrappedWith[M](s: String, opts: ansi.WrapOpts) -> Node[M] {
     Node.Wrapped(s, opts)
 }
 
+/// Draws the view on the alt screen, whatever `Options.screen` says.
+pub pure fn altScreen[M](kid: Node[M]) -> Node[M] {
+    Node.Screen(ScreenMode.AltScreen, alloc.Box.new(kid))
+}
+
+/// Draws the view inline below the cursor, as tall as its content, whatever
+/// `Options.screen` says.
+pub pure fn inline[M](kid: Node[M]) -> Node[M] {
+    Node.Screen(ScreenMode.Inline, alloc.Box.new(kid))
+}
+
 /// Asks for the terminal's own cursor, `dx` cells right and `dy` rows down
 /// from this subtree's corner. The offset is local, so a widget places its
 /// caret without knowing where it was laid out. The first one in view order
@@ -170,5 +188,6 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Cursor(dx, dy, kid) -> Node.Cursor(dx, dy, mapKid(kid, f))
         Sized(build) -> Node.Sized((cols: Int, rows: Int) => mapNode(build(cols, rows), f))
         Wrapped(s, opts) -> Node.Wrapped(s, opts)
+        Screen(mode, kid) -> Node.Screen(mode, mapKid(kid, f))
     }
 }

@@ -1,7 +1,6 @@
 import os from std/os
 import {Path} from std/path
 import time from std/time
-import escape from github.com/kigumi-dev/exp/ansi
 import term from github.com/kigumi-dev/exp/term
 
 /// Everything the event loop needs from outside itself. `Live` drives a real
@@ -36,64 +35,58 @@ pub interface Backend {
     fn readFile(self, path: String) -> String!
 
     /// Runs a program to completion and answers its exit status, for
-    /// `Cmd.Spawn`. The implementation hands the terminal over first and takes
-    /// it back afterwards, so the child sees a terminal in its usual state.
-    /// An interrupt delivered during the child is consumed; a terminate signal
-    /// stays pending for the loop.
+    /// `Cmd.Spawn`. The loop has already left the alt screen and the input
+    /// modes; the implementation leaves raw mode for the child and takes it
+    /// back. An interrupt delivered during the child is consumed; a terminate
+    /// signal stays pending for the loop.
     fn exec(self, program: String, args: Array[String]) -> Int!
 }
 
-/// A real-terminal backend around an `os.Host`.
+/// A real-terminal backend: an `os.Host`, the terminal device the program
+/// draws on, which may be `/dev/tty` when stdin or stdout is redirected, and
+/// the signal watches. Dropping it gives the terminal and the signals back.
 @impl(Backend)
 pub type Live = {
     host os.Host
     origin time.Instant
+    device term.Device
+    watches Array[os.Watch]
 }
 
-/// Builds the live backend. `run` installs the signal watches.
-pub fn live(host: os.Host) -> Live {
-    Live {
+/// The live backend on stdin, or `/dev/tty` when stdin is redirected, and
+/// stdout.
+pub fn live(host: os.Host) -> Live! {
+    openLive(host, term.InputFrom.AutoInput, term.OutputTo.StdoutOutput)
+}
+
+/// The live backend on the chosen devices, in raw mode, with SIGINT, SIGTERM
+/// and SIGWINCH watched.
+pub fn openLive(host: os.Host, input: term.InputFrom, output: term.OutputTo) -> Live! {
+    let device = term.openDevice(input, output)?
+    let signals = host.signals()
+    let watches = Array.of[os.Watch](signals.watch(os.Signal.Interrupt)?, signals.watch(os.Signal.Terminate)?, signals.watch(os.Signal.WindowChange)?)
+    Ok(Live {
         host: host
         origin: time.Instant.now()
-    }
+        device: device
+        watches: watches
+    })
 }
 
 /// The terminal's size, or COLUMNS/LINES from the environment, or 80x24 when
 /// the terminal reports zero or cannot be queried.
 pub fn Live.size(self) -> term.Size! {
-    match term.sizeChecked() {
-        Ok(s) -> Ok(s)
-        Err(_) -> Ok(envSize(self.host))
-    }
-}
-
-fn envSize(host: os.Host) -> term.Size {
-    let cols = parsedOr(host.env("COLUMNS"), 80)
-    let rows = parsedOr(host.env("LINES"), 24)
-    term.Size {
-        cols: cols
-        rows: rows
-    }
-}
-
-fn parsedOr(value: String?, fallback: Int) -> Int {
-    if value is Some(text) {
-        let parsed = text.parseInt() || fallback
-        if parsed > 0 {
-            return parsed
-        }
-    }
-    fallback
+    self.device.size()
 }
 
 /// Reads whatever input is available, waiting up to `timeoutMs`.
 pub fn Live.read(self, timeoutMs: Int) -> Bytes! {
-    term.read(self.host, timeoutMs)
+    self.device.read(timeoutMs)
 }
 
 /// Writes raw output to the terminal.
 pub fn Live.write(self, s: String) -> Void! {
-    term.write(self.host, s)
+    self.device.write(s)
 }
 
 /// Whether an interrupt or terminate signal has arrived since this was last
@@ -116,27 +109,21 @@ pub fn Live.nowMs(self) -> i64 {
     self.origin.elapsed().asMillis()
 }
 
-/// Reads a whole file for `Cmd.Read`.
+/// Reads a whole file for `Cmd.Read` when the loop has no host to read it on
+/// a pool thread.
 pub fn Live.readFile(self, path: String) -> String! {
     self.host.files().read(Path.fromString(path)?)
 }
 
-/// Leaves bracketed paste, the cursor and the alt screen, runs the program,
-/// then takes all three back. An interrupt delivered while the child owned the
-/// terminal is consumed instead of quitting the TUI when it returns; a
-/// terminate signal stays pending and ends the loop.
-///
-/// The screen comes back blank, so the loop repaints from scratch afterwards.
+/// Runs the program in cooked mode and takes raw mode back. An interrupt that
+/// arrives while the child owns the terminal is the child's ctrl+c and is
+/// consumed; a terminate signal stays pending and ends the loop.
 pub fn Live.exec(self, program: String, args: Array[String]) -> Int! {
     let signals = self.host.signals()
     let _ = signals.pending(os.Signal.Interrupt)
-    let leave = escape.disableBracketedPaste().concat(escape.showCursor()).concat(escape.exitAltScreen())
-    term.write(self.host, leave)?
-    term.cooked()?
+    self.device.cooked()?
     let status = self.host.processes().run(program, args)
     let _ = signals.pending(os.Signal.Interrupt)
-    term.raw()?
-    let enter = escape.enterAltScreen().concat(escape.hideCursor()).concat(escape.enableBracketedPaste())
-    term.write(self.host, enter)?
+    self.device.raw()?
     status
 }

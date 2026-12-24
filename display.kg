@@ -1,0 +1,327 @@
+import math from std/math
+import text from std/text
+import escape from github.com/kigumi-dev/exp/ansi
+import term from github.com/kigumi-dev/exp/term
+
+const eraseBelow: String = "\u{1b}[J"
+const eraseLine: String = "\u{1b}[2K"
+
+/// What the loop has put on the terminal. Inline, the view occupies `height`
+/// rows ending at the cursor's row, and `row` is the cursor's row inside them.
+/// `held` keeps printed lines while the alt screen hides the normal one.
+type Display = {
+    mut mode ScreenMode
+    mut entered Bool
+    mut frame Array[String]
+    mut caret Caret
+    mut height Int
+    mut row Int
+    mut held Array[String]
+}
+
+/// Where the loop last left the terminal's cursor.
+type Caret = {
+    shown Bool
+    col Int
+    row Int
+}
+
+fn hidden() -> Caret {
+    Caret {
+        shown: false
+        col: 0
+        row: 0
+    }
+}
+
+fn display(mode: ScreenMode) -> Display {
+    Display {
+        mode: mode
+        entered: false
+        frame: Array.empty[String]()
+        caret: hidden()
+        height: 0
+        row: 0
+        held: Array.empty[String]()
+    }
+}
+
+pure fn sameMode(a: ScreenMode, b: ScreenMode) -> Bool {
+    match a {
+        AltScreen -> b is ScreenMode.AltScreen
+        Inline -> b is ScreenMode.Inline
+    }
+}
+
+/// The screen mode a view asks for with `altScreen` or `inline`, looking
+/// through the wrappers that usually sit around a whole view.
+pure fn screenOf[M](n: &Node[M]) -> ScreenMode? {
+    match n {
+        Screen(mode, kid) -> Some(mode)
+        OnKey(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
+        OnPaste(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
+        Reserve(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
+        Styled(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
+        Focus(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
+        Inert(kid) -> kid.with((c: &Node[M]) => screenOf(c))
+        _ -> None
+    }
+}
+
+/// The rows the view is laid out in: the whole screen on the alt screen, and
+/// the content's height, at least one row, inline.
+pure fn viewRows[M](mode: ScreenMode, n: &Node[M], size: &term.Size, lk: Look) -> Int {
+    match mode {
+        AltScreen -> size.rows
+        Inline -> math.min(math.max(1, contentRows(n, size.cols, lk)), math.max(1, size.rows))
+    }
+}
+
+fn Display.enter[B: Backend](mut self, b: &B) -> Void! {
+    let modes = match self.mode {
+        AltScreen -> escape.enterAltScreen().concat(escape.hideCursor()).concat(escape.enableBracketedPaste())
+        Inline -> escape.hideCursor().concat(escape.enableBracketedPaste())
+    }
+    b.write(modes)?
+    self.entered = true
+    self.forget()
+}
+
+/// Leaves the mode for good: the alt screen gives the normal screen back with
+/// the held lines written to it, and an inline view stays where it is with the
+/// cursor on a fresh line below it.
+fn Display.leave[B: Backend](mut self, b: &B) -> Void! {
+    if !self.entered {
+        return Ok(())
+    }
+    let modes = escape.disableBracketedPaste().concat(escape.showCursor())
+    match self.mode {
+        AltScreen -> {
+            b.write(modes.concat(escape.exitAltScreen()))?
+            self.flushHeld(b)?
+        }
+        Inline -> {
+            let tail = if self.height > 0 {
+                escape.down(self.height - 1 - self.row).concat("\r\n")
+            } else {
+                ""
+            }
+            b.write(tail.concat(modes))?
+        }
+    }
+    self.entered = false
+    Ok(())
+}
+
+/// Puts back what `enter` changed, for a loop that failed part way, keeping
+/// the held lines; does nothing once the display has been left.
+fn Display.abort[B: Backend](mut self, b: &B) {
+    if !self.entered {
+        return
+    }
+    let modes = escape.disableBracketedPaste().concat(escape.showCursor())
+    match self.mode {
+        AltScreen -> {
+            let _ = b.write(modes.concat(escape.exitAltScreen()))
+            let _ = self.flushHeld(b)
+        }
+        Inline -> {
+            let _ = b.write(modes.concat("\r\n"))
+        }
+    }
+    self.entered = false
+}
+
+/// Gives the terminal to a child program in its usual state: the alt screen is
+/// left, with the held lines written to the normal screen, and an inline view
+/// is cleared so the child starts where the view was.
+fn Display.handOver[B: Backend](mut self, b: &B) -> Void! {
+    if !self.entered {
+        return Ok(())
+    }
+    let modes = escape.disableBracketedPaste().concat(escape.showCursor())
+    match self.mode {
+        AltScreen -> {
+            b.write(modes.concat(escape.exitAltScreen()))?
+            self.flushHeld(b)?
+        }
+        Inline -> {
+            self.clearRegion(b)?
+            b.write(modes)?
+        }
+    }
+    self.entered = false
+    Ok(())
+}
+
+/// Keeps a printed line. Inline it goes above the view at once; on the alt
+/// screen it waits in `held` until the normal screen is back. Answers whether
+/// the view has to be drawn again.
+fn Display.print[B: Backend](mut self, b: &B, line: String) -> Bool! {
+    let clean = tame(&line)
+    if self.entered && self.mode is ScreenMode.Inline {
+        self.clearRegion(b)?
+        b.write(clean.concat("\r\n"))?
+        return Ok(true)
+    }
+    if self.entered {
+        self.held.push(clean)
+        return Ok(false)
+    }
+    b.write(clean.concat("\r\n"))?
+    Ok(false)
+}
+
+/// Forgets what is on the screen after the size changed.
+fn Display.resized[B: Backend](mut self, b: &B) -> Void! {
+    match self.mode {
+        AltScreen -> {
+            b.write(escape.clearScreen())?
+            self.forget()
+        }
+        Inline -> self.clearRegion(b)?
+    }
+    Ok(())
+}
+
+fn Display.forget(mut self) {
+    self.frame = Array.empty[String]()
+    self.caret = hidden()
+    self.height = 0
+    self.row = 0
+}
+
+fn Display.flushHeld[B: Backend](mut self, b: &B) -> Void! {
+    if self.held.len() == 0 {
+        return Ok(())
+    }
+    let mut out = text.StringBuilder.new()
+    for line in &self.held {
+        out.push(line.clone())
+        out.push("\r\n")
+    }
+    b.write(out.freeze()?)?
+    self.held = Array.empty[String]()
+    Ok(())
+}
+
+/// Erases the inline view and leaves the cursor at the start of its first row.
+fn Display.clearRegion[B: Backend](mut self, b: &B) -> Void! {
+    if self.height > 0 {
+        b.write(escape.up(self.row).concat("\r").concat(eraseBelow))?
+    }
+    self.forget()
+    Ok(())
+}
+
+/// Draws the view, writing only what changed on the alt screen and the whole
+/// region inline, then parks the cursor where the view asked for it.
+fn Display.paint[B: Backend, M](mut self, b: &B, view: &Node[M], size: &term.Size, lk: Look) -> Void! {
+    match self.mode {
+        AltScreen -> self.paintAlt(b, view, size, lk)
+        Inline -> self.paintInline(b, view, size, lk)
+    }
+}
+
+fn Display.paintAlt[B: Backend, M](mut self, b: &B, view: &Node[M], size: &term.Size, lk: Look) -> Void! {
+    let next = renderLook(view, size.cols, size.rows, lk)
+    let mut out = text.StringBuilder.new()
+    let fresh = self.frame.len() == 0
+    for i in 0..next.len() {
+        let line = next.get(i) || ""
+        let was = self.frame.get(i) || ""
+        if fresh || line != was {
+            out.push(escape.moveTo(i.toInt() || 0, 0))
+            out.push(line)
+        }
+    }
+    let payload = out.freeze()?
+    let wrote = payload.len() > 0
+    if wrote {
+        b.write(payload)?
+    }
+    self.frame = next
+    let spot = cursorLook(view, size.cols, size.rows, lk)
+    self.caret = placeAt(b, spot, self.caret, wrote)?
+    Ok(())
+}
+
+fn placeAt[B: Backend](b: &B, spot: Spot?, was: Caret, painted: Bool) -> Caret! {
+    if spot is Some(sp) {
+        let here = was.shown && was.col == sp.col && was.row == sp.row
+        if here && !painted {
+            return Ok(was)
+        }
+        let lead = if was.shown {
+            ""
+        } else {
+            escape.showCursor()
+        }
+        b.write(escape.moveTo(sp.row, sp.col).concat(lead))?
+        return Ok(Caret {
+            shown: true
+            col: sp.col
+            row: sp.row
+        })
+    }
+    if was.shown {
+        b.write(escape.hideCursor())?
+    }
+    Ok(hidden())
+}
+
+fn Display.paintInline[B: Backend, M](mut self, b: &B, view: &Node[M], size: &term.Size, lk: Look) -> Void! {
+    let h = viewRows(ScreenMode.Inline, view, size, lk)
+    let lines = renderLook(view, size.cols, h, lk)
+    let mut out = text.StringBuilder.new()
+    if self.caret.shown {
+        out.push(escape.hideCursor())
+    }
+    if self.height > 0 {
+        out.push(escape.up(self.row))
+    }
+    out.push("\r")
+    for i in 0..lines.len() {
+        if i > 0 {
+            out.push("\r\n")
+        }
+        out.push(lines.get(i) || "")
+    }
+    let extra = self.height - h
+    if extra > 0 {
+        for i in 0..extra {
+            out.push("\r\n")
+            out.push(eraseLine)
+        }
+        out.push(escape.up(extra))
+    }
+    self.height = h
+    self.row = h - 1
+    self.frame = lines
+    self.caret = hidden()
+    let spot = cursorLook(view, size.cols, h, lk)
+    if spot is Some(sp) {
+        if sp.row < self.row {
+            out.push(escape.up(self.row - sp.row))
+        } else if sp.row > self.row {
+            out.push(escape.down(sp.row - self.row))
+        }
+        out.push("\r")
+        out.push(columnAt(sp.col))
+        out.push(escape.showCursor())
+        self.row = sp.row
+        self.caret = Caret {
+            shown: true
+            col: sp.col
+            row: sp.row
+        }
+    }
+    b.write(out.freeze()?)
+}
+
+pure fn columnAt(col: Int) -> String {
+    if col <= 0 {
+        return ""
+    }
+    "\u{1b}[${col + 1}G"
+}

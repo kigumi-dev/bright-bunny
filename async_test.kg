@@ -1,0 +1,224 @@
+import array from std/array
+import sync from std/sync
+import task from std/task
+import test from std/test
+import time from std/time
+import escape from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+type AsModel = {
+    log String
+    want Int
+}
+
+type AsMsg =
+    | Mark(c: String)
+    | Go
+    | Leave
+
+pure fn asStep(m: AsModel, msg: AsMsg) -> Step[AsModel, AsMsg] {
+    match msg {
+        Mark(c) -> {
+            let next = AsModel {
+                log: m.log.concat(c)
+                want: m.want
+            }
+            if (next.log.len().toInt() || 0) >= m.want {
+                return Step {
+                    model: next
+                    cmd: Cmd.Quit
+                }
+            }
+            still(next)
+        }
+        Go -> still(m)
+        Leave -> Step {
+            model: m
+            cmd: Cmd.Quit
+        }
+    }
+}
+
+pure fn asView(m: &AsModel) -> Node[AsMsg] {
+    Node.Text("log=${m.log}") |> onKeyName("q", AsMsg.Leave)
+}
+
+pure fn asSubs(m: &AsModel) -> Sub[AsMsg] {
+    let _ = m
+    Sub.NoSub
+}
+
+fn asApp() -> App[AsModel, AsMsg] {
+    App {
+        init: () => still(AsModel {
+            log: ""
+            want: 1
+        })
+        update: asStep
+        view: asView
+        subs: asSubs
+    }
+}
+
+pure fn starting(want: Int, cmd: Cmd[AsMsg]) -> Step[AsModel, AsMsg] {
+    Step {
+        model: AsModel {
+            log: ""
+            want: want
+        }
+        cmd: cmd
+    }
+}
+
+async fn markAfter(ms: Int, c: String) -> AsMsg {
+    await task.sleep(time.Duration.millis(ms))
+    AsMsg.Mark(c)
+}
+
+fn doubled(n: Int) -> Int {
+    n * 2
+}
+
+async fn onPool(ctx: Ctx, n: Int) -> AsMsg {
+    let pending = ctx.pool.run(move () => doubled(n)) || return AsMsg.Mark("busy")
+    let got = await pending
+    AsMsg.Mark("${got}")
+}
+
+test "a task delivers the message its future produces" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let start = starting(1, Cmd.Task((ctx: Ctx) => markAfter(0, "t")))
+    let m = runWithStep(s.clone(), sty.Profile.NoColor, asApp(), start)?
+    test.expectEq(m.log, "t")?
+}
+
+test "a task can run blocking work on the pool" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let start = starting(2, Cmd.Task((ctx: Ctx) => onPool(ctx, 21)))
+    let m = runWithStep(s.clone(), sty.Profile.NoColor, asApp(), start)?
+    test.expectEq(m.log, "42")?
+}
+
+test "a batch runs its tasks together, so the quicker one lands first" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let both = Cmd.Batch(Array.of[Cmd[AsMsg]](Cmd.Task((ctx: Ctx) => markAfter(60, "a")), Cmd.Task((ctx: Ctx) => markAfter(0, "b"))))
+    let m = runWithStep(s.clone(), sty.Profile.NoColor, asApp(), starting(2, both))?
+    test.expectEq(m.log, "ba")?
+}
+
+test "a sequence waits for each task before starting the next" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let inOrder = Cmd.Sequence(Array.of[Cmd[AsMsg]](Cmd.Task((ctx: Ctx) => markAfter(60, "a")), Cmd.Task((ctx: Ctx) => markAfter(0, "b"))))
+    let m = runWithStep(s.clone(), sty.Profile.NoColor, asApp(), starting(2, inOrder))?
+    test.expectEq(m.log, "ab")?
+}
+
+test "a sequence waits for a nested batch and an After as well" {
+    let s = script(20, 1, Array.empty[Bytes](), 5)
+    let inner = Cmd.Batch(Array.of[Cmd[AsMsg]](Cmd.Task((ctx: Ctx) => markAfter(40, "a")), Cmd.After(10, () => AsMsg.Mark("b"))))
+    let steps = Cmd.Sequence(Array.of[Cmd[AsMsg]](inner, Cmd.Emit(AsMsg.Mark("c"))))
+    let m = runWithStep(s.clone(), sty.Profile.NoColor, asApp(), starting(3, steps))?
+    test.expectEq(m.log.endsWith("c"), true)?
+    test.expectEq(m.log.len().toInt() || 0, 3)?
+}
+
+test "messages sent to the inbox reach update" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let (tx, rx) = sync.channel[AsMsg](8)
+    let _ = tx.trySend(AsMsg.Mark("x"))
+    let _ = tx.trySend(AsMsg.Mark("y"))
+    let mut opts = options[AsMsg]()
+    opts.inbox = Some(rx)
+    let m = runWithOptions(s.clone(), lookFor(sty.Profile.NoColor), asApp(), starting(2, Cmd.NoCmd), opts)?
+    test.expectEq(m.log, "xy")?
+}
+
+pure fn twoLines(m: &AsModel) -> Node[AsMsg] {
+    column(Array.of[Node[AsMsg]](Node.Text("first"), Node.Text("second"))) |> onKeyName("q", AsMsg.Leave)
+}
+
+fn inlineApp(view: escaping pure fn(&AsModel) -> Node[AsMsg]) -> App[AsModel, AsMsg] {
+    App {
+        init: () => still(AsModel {
+            log: ""
+            want: 99
+        })
+        update: asStep
+        view: view
+        subs: asSubs
+    }
+}
+
+test "an inline view stays off the alt screen and leaves the cursor below it" {
+    let s = script(20, 10, Array.of[Bytes]("q".toBytes()), 1)
+    let mut opts = options[AsMsg]()
+    opts.screen = ScreenMode.Inline
+    let _ = runWithOptions(s.clone(), lookFor(sty.Profile.NoColor), inlineApp(twoLines), still(AsModel {
+        log: ""
+        want: 99
+    }), opts)?
+    let w = array.join(&s.writes(), "")
+    test.expectEq(w.contains(escape.enterAltScreen()), false)?
+    test.expectEq(w.contains("first"), true)?
+    test.expectEq(w.contains("second"), true)?
+    test.expectEq(w.contains("\r\n"), true)?
+}
+
+pure fn inlineView(m: &AsModel) -> Node[AsMsg] {
+    inline(Node.Text("log=${m.log}")) |> onKeyName("q", AsMsg.Leave)
+}
+
+test "a view can ask for inline drawing whatever the options say" {
+    let s = script(20, 10, Array.of[Bytes]("q".toBytes()), 1)
+    let _ = runWith(s.clone(), sty.Profile.NoColor, inlineApp(inlineView))?
+    test.expectEq(array.join(&s.writes(), "").contains(escape.enterAltScreen()), false)?
+}
+
+test "inline, a printed line goes above the view at once" {
+    let s = script(20, 10, Array.of[Bytes]("q".toBytes()), 1)
+    let mut opts = options[AsMsg]()
+    opts.screen = ScreenMode.Inline
+    let start: Step[AsModel, AsMsg] = Step {
+        model: AsModel {
+            log: ""
+            want: 99
+        }
+        cmd: Cmd.Print("hello")
+    }
+    let _ = runWithOptions(s.clone(), lookFor(sty.Profile.NoColor), inlineApp(twoLines), start, opts)?
+    let writes = s.writes()
+    let mut printedAt: Int = -1
+    let mut lastAt: Int = -1
+    for i in 0..writes.len() {
+        let w = writes.get(i) || ""
+        if w.contains("hello\r\n") && printedAt < 0 {
+            printedAt = i.toInt() || 0
+        }
+        lastAt = i.toInt() || 0
+    }
+    test.expectEq(printedAt >= 0, true)?
+    test.expectEq(printedAt < lastAt, true)?
+}
+
+fn answerAll(kind: String, payload: String) -> RequestResult {
+    RequestResult.RequestOk("${kind}:${payload}")
+}
+
+pure fn asked(r: RequestResult) -> AsMsg {
+    match r {
+        RequestOk(message) -> AsMsg.Mark(message)
+        RequestErr(message) -> AsMsg.Mark("err")
+    }
+}
+
+test "a request is answered by the handler given to the loop" {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let app = App {
+        init: () => starting(3, Cmd.Request("k", "p", asked))
+        update: asStep
+        view: asView
+        subs: asSubs
+    }
+    let m = runWithRequest(s.clone(), sty.Profile.NoColor, app, answerAll)?
+    test.expectEq(m.log, "k:p")?
+}

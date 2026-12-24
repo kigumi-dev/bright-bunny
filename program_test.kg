@@ -661,7 +661,7 @@ type HookMsg =
 pure fn hookInit() -> Step[HookModel, HookMsg] {
     Step {
         model: HookModel { log: "" }
-        cmd: Cmd.Spawn("true", Array.empty[String](), (s: Int?) => HookMsg.HookRan(s))
+        cmd: Cmd.Spawn("true", Array.empty[String](), (s: Result[Int, String]) => HookMsg.HookRan(Some(s || -1)))
     }
 }
 
