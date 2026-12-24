@@ -322,3 +322,51 @@ pub fn Script.exec(self, program: String, args: Array[String]) -> Int! {
     })
     Ok(self.tape.with((t: &Tape) => t.status))
 }
+
+/// Terminal input bytes for a left button click at a zero-based cell, press
+/// followed by release.
+pub fn click(x: Int, y: Int) -> Bytes {
+    let cx = if x < 0 {
+        1
+    } else {
+        x + 1
+    }
+    let cy = if y < 0 {
+        1
+    } else {
+        y + 1
+    }
+    "\u{1b}[<0;${cx};${cy}M\u{1b}[<0;${cx};${cy}m".toBytes()
+}
+
+/// Terminal input bytes scrolling at a zero-based cell: a negative amount is
+/// wheel up, a positive amount wheel down, and zero is no input.
+pub fn wheel(x: Int, y: Int, amount: Int) -> Bytes {
+    let cx = if x < 0 {
+        1
+    } else {
+        x + 1
+    }
+    let cy = if y < 0 {
+        1
+    } else {
+        y + 1
+    }
+    let button = if amount < 0 {
+        64
+    } else {
+        65
+    }
+    let count = if amount < 0 {
+        -amount
+    } else {
+        amount
+    }
+    let seq = "\u{1b}[<${button};${cx};${cy}M"
+    let mut out = ""
+    for n in 0..count {
+        let _ = n
+        out = out.concat(seq)
+    }
+    out.toBytes()
+}

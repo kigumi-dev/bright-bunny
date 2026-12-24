@@ -1,0 +1,15 @@
+import test from std/test
+
+fn textOf(b: Bytes) -> String! {
+    match String.fromBytes(b) {
+        Ok(s) -> Ok(s)
+        Err(e) -> fail test.failure(e.message())
+    }
+}
+
+test "testkit click and wheel build mouse input sequences" {
+    test.expectEq(textOf(click(2, 3))?, "\u{1b}[<0;3;4M\u{1b}[<0;3;4m")?
+    test.expectEq(textOf(wheel(2, 3, -2))?, "\u{1b}[<64;3;4M\u{1b}[<64;3;4M")?
+    test.expectEq(textOf(wheel(1, 0, 1))?, "\u{1b}[<65;2;1M")?
+    test.expectEq(textOf(wheel(1, 0, 0))?, "")?
+}

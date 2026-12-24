@@ -1,0 +1,402 @@
+import os from std/os
+import tui from github.com/kigumi-dev/bright-bunny
+import w from github.com/kigumi-dev/bright-bunny/widgets
+import sty from github.com/kigumi-dev/exp/style
+
+/// A dense, hytop-like screen with eight widgets, a 50 ms clock, and enough
+/// rows and log lines that only the visible slices should be drawn.
+type Model = {
+    tick Int
+    cols Int
+    rows Int
+    cpu w.Table
+    mem w.Table
+    disk w.Table
+    net w.Table
+    procs w.Table
+    logs w.Viewport
+    events w.List
+    filter w.Input
+}
+
+type Msg =
+    | Tick
+    | Resized(cols: Int, rows: Int)
+    | Table(m: w.TableMsg)
+    | Viewport(m: w.ViewportMsg)
+    | List(m: w.ListMsg)
+    | Input(m: w.InputMsg)
+    | Leave
+
+pure fn upperHeight(rows: Int) -> Int {
+    if rows >= 50 {
+        14
+    } else {
+        11
+    }
+}
+
+pure fn lowerHeight(rows: Int) -> Int {
+    let left = rows - upperHeight(rows) - 2
+    if left < 8 {
+        8
+    } else {
+        left
+    }
+}
+
+pure fn panelInner(outer: Int) -> Int {
+    if outer > 4 {
+        outer - 3
+    } else {
+        1
+    }
+}
+
+pure fn procRows(rows: Int) -> Int {
+    panelInner(lowerHeight(rows))
+}
+
+pure fn logRows(rows: Int) -> Int {
+    let left = lowerHeight(rows) - 15
+    if left < 1 {
+        1
+    } else {
+        left
+    }
+}
+
+pure fn inputWidth(cols: Int) -> Int {
+    let v = cols / 3 - 4
+    if v < 4 {
+        4
+    } else {
+        v
+    }
+}
+
+pure fn cpuTable(height: Int) -> w.Table {
+    let columns = Array.of[w.Column](
+        w.Column {
+            title: "core"
+            width: w.ColWidth.Fixed(8)
+        },
+        w.Column {
+            title: "usage"
+            width: w.ColWidth.Grow(1)
+        },
+        w.Column {
+            title: "temp"
+            width: w.ColWidth.Fixed(6)
+        }
+    )
+    let mut rows = Array.empty[Array[String]]()
+    for n in 0..8 {
+        rows.push(Array.of[String]("cpu${n}", "${(n * 13 + 17) % 100}%", "${38 + n} C"))
+    }
+    w.table(columns, rows, 0, height)
+}
+
+pure fn memTable(height: Int) -> w.Table {
+    let columns = Array.of[w.Column](
+        w.Column {
+            title: "bank"
+            width: w.ColWidth.Fixed(10)
+        },
+        w.Column {
+            title: "used"
+            width: w.ColWidth.Grow(1)
+        }
+    )
+    let mut rows = Array.empty[Array[String]]()
+    for n in 0..6 {
+        rows.push(Array.of[String]("dimm-${n}", "${(n * 7 + 11) % 32} GiB"))
+    }
+    w.table(columns, rows, 0, height)
+}
+
+pure fn diskTable(height: Int) -> w.Table {
+    let columns = Array.of[w.Column](
+        w.Column {
+            title: "device"
+            width: w.ColWidth.Fixed(10)
+        },
+        w.Column {
+            title: "used"
+            width: w.ColWidth.Grow(1)
+        },
+        w.Column {
+            title: "state"
+            width: w.ColWidth.Fixed(8)
+        }
+    )
+    let mut rows = Array.empty[Array[String]]()
+    for n in 0..5 {
+        rows.push(Array.of[String]("nvme${n}n1", "${(n * 19 + 23) % 90}%", "ok"))
+    }
+    w.table(columns, rows, 0, height)
+}
+
+pure fn netTable(height: Int) -> w.Table {
+    let columns = Array.of[w.Column](
+        w.Column {
+            title: "iface"
+            width: w.ColWidth.Fixed(10)
+        },
+        w.Column {
+            title: "rx"
+            width: w.ColWidth.Grow(1)
+        },
+        w.Column {
+            title: "tx"
+            width: w.ColWidth.Fixed(10)
+        }
+    )
+    let mut rows = Array.empty[Array[String]]()
+    for n in 0..4 {
+        rows.push(Array.of[String]("eth${n}", "${n * 31} Mb/s", "${n * 17} Mb/s"))
+    }
+    w.table(columns, rows, 0, height)
+}
+
+pure fn procTable(height: Int) -> w.Table {
+    let columns = Array.of[w.Column](
+        w.Column {
+            title: "pid"
+            width: w.ColWidth.Fixed(7)
+        },
+        w.Column {
+            title: "name"
+            width: w.ColWidth.Grow(2)
+        },
+        w.Column {
+            title: "cpu"
+            width: w.ColWidth.Fixed(6)
+        },
+        w.Column {
+            title: "mem"
+            width: w.ColWidth.Fixed(6)
+        },
+        w.Column {
+            title: "state"
+            width: w.ColWidth.Grow(1)
+        }
+    )
+    let mut rows = Array.empty[Array[String]]()
+    for n in 0..120 {
+        rows.push(Array.of[String]("${1000 + n}", "worker-${n}", "${n % 60}%", "${n % 12}%", "running"))
+    }
+    w.table(columns, rows, 0, height)
+}
+
+pure fn logLines() -> Array[String] {
+    let mut out = Array.empty[String]()
+    for n in 0..200 {
+        out.push("2026-12-24T12:00:${n % 60} kernel: sample event ${n} with payload")
+    }
+    out
+}
+
+pure fn eventItems() -> Array[String] {
+    let mut out = Array.empty[String]()
+    for n in 0..40 {
+        out.push("event ${n}: periodic update")
+    }
+    out
+}
+
+pure fn init() -> tui.Step[Model, Msg] {
+    let cols = 120
+    let rows = 40
+    tui.still(Model {
+        tick: 0
+        cols: cols
+        rows: rows
+        cpu: cpuTable(panelInner(upperHeight(rows)))
+        mem: memTable(panelInner(upperHeight(rows)))
+        disk: diskTable(panelInner(upperHeight(rows)))
+        net: netTable(panelInner(upperHeight(rows)))
+        procs: procTable(procRows(rows))
+        logs: w.viewport(logLines(), logRows(rows))
+        events: w.list(eventItems(), 0, 5)
+        filter: w.inputWith("", 0, inputWidth(cols))
+    })
+}
+
+pure fn update(m: Model, msg: Msg) -> tui.Step[Model, Msg] {
+    let Model {
+        tick
+        cols
+        rows
+        cpu
+        mem
+        disk
+        net
+        procs
+        logs
+        events
+        filter
+    } = m
+    match msg {
+        Tick -> tui.still(Model {
+            tick: tick + 1
+            cols: cols
+            rows: rows
+            cpu: cpu
+            mem: mem
+            disk: disk
+            net: net
+            procs: procs
+            logs: logs
+            events: events
+            filter: filter
+        })
+        Resized(c, r) -> {
+            let upper = panelInner(upperHeight(r))
+            tui.still(Model {
+                tick: tick
+                cols: c
+                rows: r
+                cpu: w.tableResize(cpu, upper)
+                mem: w.tableResize(mem, upper)
+                disk: w.tableResize(disk, upper)
+                net: w.tableResize(net, upper)
+                procs: w.tableResize(procs, procRows(r))
+                logs: w.viewportResize(logs, logRows(r))
+                events: w.listResize(events, 5)
+                filter: w.inputResize(filter, inputWidth(c))
+            })
+        }
+        Table(tm) -> tui.still(Model {
+            tick: tick
+            cols: cols
+            rows: rows
+            cpu: cpu
+            mem: mem
+            disk: disk
+            net: net
+            procs: w.tableStep(procs, tm)
+            logs: logs
+            events: events
+            filter: filter
+        })
+        Viewport(vm) -> tui.still(Model {
+            tick: tick
+            cols: cols
+            rows: rows
+            cpu: cpu
+            mem: mem
+            disk: disk
+            net: net
+            procs: procs
+            logs: w.viewportStep(logs, vm)
+            events: events
+            filter: filter
+        })
+        List(lm) -> tui.still(Model {
+            tick: tick
+            cols: cols
+            rows: rows
+            cpu: cpu
+            mem: mem
+            disk: disk
+            net: net
+            procs: procs
+            logs: logs
+            events: w.listStep(events, lm)
+            filter: filter
+        })
+        Input(im) -> tui.still(Model {
+            tick: tick
+            cols: cols
+            rows: rows
+            cpu: cpu
+            mem: mem
+            disk: disk
+            net: net
+            procs: procs
+            logs: logs
+            events: events
+            filter: w.inputStep(filter, im)
+        })
+        Leave -> tui.Step {
+            model: Model {
+                tick: tick
+                cols: cols
+                rows: rows
+                cpu: cpu
+                mem: mem
+                disk: disk
+                net: net
+                procs: procs
+                logs: logs
+                events: events
+                filter: filter
+            }
+            cmd: tui.Cmd.Quit
+        }
+    }
+}
+
+pure fn panel[M](title: String, kid: tui.Node[M], edge: sty.Style) -> tui.Node[M] {
+    let bar: tui.Node[M] = tui.styled(tui.Node.Text(" ${title} "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
+    tui.bordered(tui.column(Array.of[tui.Node[M]](tui.fixed(bar, 1), tui.flex(kid, 1))), sty.rounded(), edge)
+}
+
+pure fn view(m: &Model) -> tui.Node[Msg] {
+    let tableLook = w.tableLook()
+    let listLook = w.listLook()
+    let viewportLook = w.viewportLook()
+    let inputLook = w.inputLook()
+    let cpu: tui.Node[Msg] = tui.mapNode(w.tableView(&m.cpu, false, &tableLook), (x: w.TableMsg) => Msg.Table(x))
+    let mem: tui.Node[Msg] = tui.mapNode(w.tableView(&m.mem, false, &tableLook), (x: w.TableMsg) => Msg.Table(x))
+    let disk: tui.Node[Msg] = tui.mapNode(w.tableView(&m.disk, false, &tableLook), (x: w.TableMsg) => Msg.Table(x))
+    let net: tui.Node[Msg] = tui.mapNode(w.tableView(&m.net, false, &tableLook), (x: w.TableMsg) => Msg.Table(x))
+    let procs: tui.Node[Msg] = tui.mapNode(w.tableView(&m.procs, false, &tableLook), (x: w.TableMsg) => Msg.Table(x))
+    let logs: tui.Node[Msg] = tui.mapNode(w.viewportView(&m.logs, false, &viewportLook), (x: w.ViewportMsg) => Msg.Viewport(x))
+    let events: tui.Node[Msg] = tui.mapNode(w.listView(&m.events, false, &listLook), (x: w.ListMsg) => Msg.List(x))
+    let filter: tui.Node[Msg] = tui.mapNode(w.inputView(&m.filter, true, &inputLook), (x: w.InputMsg) => Msg.Input(x))
+    let top = tui.row(Array.of[tui.Node[Msg]](
+        tui.flex(panel("cpu", cpu, sty.plain().withFg(sty.cyan())), 1),
+        tui.flex(panel("memory", mem, sty.plain().withFg(sty.blue())), 1),
+        tui.flex(panel("disk", disk, sty.plain().withFg(sty.green())), 1),
+        tui.flex(panel("network", net, sty.plain().withFg(sty.yellow())), 1)
+    ))
+    let right = tui.column(Array.of[tui.Node[Msg]](
+        tui.fixed(panel("filter", filter, sty.plain().withFg(sty.green())), 4),
+        tui.flex(panel("logs", logs, sty.plain().withFg(sty.yellow())), 1),
+        tui.fixed(panel("events", events, sty.plain().withFg(sty.magenta())), 8)
+    ))
+    let bottom = tui.row(Array.of[tui.Node[Msg]](
+        tui.flex(panel("processes", procs, sty.plain().withFg(sty.blue())), 2),
+        tui.flex(right, 1)
+    ))
+    let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" hytop-style bench  ${m.cols}x${m.rows}  frame ${m.tick} "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
+    let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" 8 widgets   50 ms redraw   q quit "), sty.plain().withDim(true))
+    let screen = tui.column(Array.of[tui.Node[Msg]](
+        tui.fixed(title, 1),
+        tui.fixed(top, upperHeight(m.rows)),
+        tui.flex(bottom, 1),
+        tui.fixed(help, 1)
+    ))
+    screen
+        |> tui.onKeyName("q", Msg.Leave)
+        |> tui.onKeyName("ctrl+c", Msg.Leave)
+}
+
+pure fn subs(m: &Model) -> tui.Sub[Msg] {
+    let _ = m
+    tui.Sub.Subs(Array.of[tui.Sub[Msg]](
+        tui.Sub.Every(50, () => Msg.Tick),
+        tui.Sub.OnResize((cols: Int, rows: Int) => Msg.Resized(cols, rows))
+    ))
+}
+
+fn main(host: os.Host) -> Void! {
+    let _ = tui.run(host, tui.App {
+        init: init
+        update: update
+        view: view
+        subs: subs
+    })?
+}
