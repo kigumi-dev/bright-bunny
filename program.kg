@@ -194,6 +194,7 @@ pub pure fn progressBar(label: String, done: u64, total: u64, cols: Int, p: sty.
 type Landed[M] = {
     msg M
     group Int
+    scope Int
 }
 
 async fn land[M](work: Future[M], done: alloc.Shared[Array[Landed[M]]], group: Int) {
@@ -202,6 +203,7 @@ async fn land[M](work: Future[M], done: alloc.Shared[Array[Landed[M]]], group: I
         q.push(Landed {
             msg: m
             group: group
+            scope: -1
         })
     })
 }
@@ -251,6 +253,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
     let pool = task.BlockingPool.new(poolSlots)
     let done = alloc.Shared.new(Array.empty[Landed[M]]())
     let mut flight = flightOf[M]()
+    let mut scopes = scopesOf()
 
     let Step {
         model: initModel
@@ -259,7 +262,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
     let mut model = initModel
     let mut alarms = Array.empty[Alarm[M]]()
     let mut fx = Array.empty[Effect[M]]()
-    let first = expand(initCmd, b.nowMs(), -1)
+    let first = expand(initCmd, b.nowMs(), -1, None)
     alarms.appendAll(first.alarms)
     fx.appendAll(first.effects)
     let mut requested = first.stop
@@ -317,20 +320,44 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                     fx.appendAll(nextEffects)
                     dirty = true
                 }
-                Start(run, group) -> {
+                Start(run, group, scope) -> {
                     flight.add(group)
-                    flight.running = flight.running + 1
                     let ctx = Ctx {
                         host: host
                         pool: pool
                     }
-                    driver.spawn(land(run(ctx), done.clone(), group))
+                    if scope is Some(key) {
+                        if scopeKeys(app, &model).contains(key.clone()) {
+                            let gen = scopes.open(key, group)
+                            flight.running = flight.running + 1
+                            driver.spawn(guarded(run(ctx), done.clone(), group, gen))
+                        } else {
+                            fx.appendAll(flight.settle(group))
+                        }
+                    } else {
+                        flight.running = flight.running + 1
+                        driver.spawn(land(run(ctx), done.clone(), group))
+                    }
                 }
-                Load(path, tag, group) -> {
-                    if host is Some(h) {
+                Load(path, tag, group, scope) -> {
+                    let closed = if scope is Some(key) {
+                        !scopeKeys(app, &model).contains(key.clone())
+                    } else {
+                        false
+                    }
+                    if closed {
+                        flight.add(group)
+                        fx.appendAll(flight.settle(group))
+                    } else if host is Some(h) {
                         flight.add(group)
                         flight.running = flight.running + 1
-                        driver.spawn(land(loadOnPool(pool, h, path, tag), done.clone(), group))
+                        let work = loadOnPool(pool, h, path, tag)
+                        if scope is Some(key) {
+                            let gen = scopes.open(key, group)
+                            driver.spawn(guarded(work, done.clone(), group, gen))
+                        } else {
+                            driver.spawn(land(work, done.clone(), group))
+                        }
                     } else {
                         let got = asText(b.readFile(path))
                         let Outcome {
@@ -393,7 +420,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                     let head = rest.takeAt(0)
                     if head is Some(c) {
                         let g = flight.open()
-                        let ex = expand(c, b.nowMs(), g)
+                        let ex = expand(c, b.nowMs(), g, None)
                         for i in 0..ex.alarms.len() {
                             flight.add(g)
                         }
@@ -445,14 +472,34 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             dirty = false
         }
 
+        if !requested {
+            let open = scopeKeys(app, &model)
+            for g in scopes.close(&open) {
+                flight.running = flight.running - 1
+                fx.appendAll(flight.settle(g))
+            }
+            let mut kept = Array.empty[Alarm[M]]()
+            for a in alarms {
+                if alarmOpen(&a, &open) {
+                    kept.push(a)
+                } else if a is Alarm.At(_, _, g, _) {
+                    fx.appendAll(flight.settle(g))
+                }
+            }
+            alarms = kept
+        }
         let polled = driver.poll()
         let landed = done.replace(Array.empty[Landed[M]]())
         for item in landed {
-            flight.running = flight.running - 1
             let Landed {
                 msg: msg
                 group: group
+                scope: scope
             } = item
+            if scope >= 0 && !scopes.landed(scope) {
+                continue
+            }
+            flight.running = flight.running - 1
             if !requested {
                 let Outcome {
                     model: nextModel
@@ -749,9 +796,9 @@ fn fireAlarms[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[A
     let mut effects = Array.empty[Effect[M]]()
     for a in was {
         match a {
-            At(at, tag, group) -> {
+            At(at, tag, group, scope) -> {
                 if stop || now < at {
-                    keep.push(Alarm.At(at, tag, group))
+                    keep.push(Alarm.At(at, tag, group, scope))
                 } else {
                     groups.push(group)
                     let Outcome {
@@ -939,7 +986,7 @@ pure fn waitMs[M](timers: &Array[Timer], alarms: &Array[Alarm[M]], now: i64) -> 
 
 pure fn alarmLeft[M](a: &Alarm[M], now: i64) -> Int {
     match a {
-        At(at, tag, group) -> clampI128(at.toI128() - now.toI128())
+        At(at, tag, group, scope) -> clampI128(at.toI128() - now.toI128())
     }
 }
 
@@ -985,15 +1032,26 @@ pure fn escapePending(buf: &Bytes) -> Bool {
 }
 
 /// A one-shot `Cmd.After` waiting for its deadline, with its sequence group.
-type Alarm[M] = | At(at: i64, tag: pure fn() -> M, group: Int)
+type Alarm[M] = | At(at: i64, tag: pure fn() -> M, group: Int, scope: String?)
+
+/// Whether the alarm's scope, if it has one, is still named.
+pure fn alarmOpen[M](a: &Alarm[M], open: &Array[String]) -> Bool {
+    match a {
+        At(_, _, _, scope) -> if scope is Some(key) {
+            open.contains(key.clone())
+        } else {
+            true
+        }
+    }
+}
 
 /// What the loop has to do, in order. `Start` and `Load` belong to a sequence
 /// group (-1 for none); `Seq` runs a `Cmd.Sequence` one child at a time, and
 /// `Wait` holds the rest of it until the child's group has delivered.
 type Effect[M] =
     | Emit(msg: M)
-    | Start(run: fn(Ctx) -> Future[M], group: Int)
-    | Load(path: String, tag: pure fn(Result[String, String]) -> M, group: Int)
+    | Start(run: fn(Ctx) -> Future[M], group: Int, scope: String?)
+    | Load(path: String, tag: pure fn(Result[String, String]) -> M, group: Int, scope: String?)
     | Launch(program: String, args: Array[String], tag: pure fn(Result[Int, String]) -> M)
     | Ask(kind: String, payload: String, tag: pure fn(RequestResult) -> M)
     | Say(text: String)
@@ -1001,6 +1059,26 @@ type Effect[M] =
     | Seq(cmds: Array[Cmd[M]], parent: Int, fresh: Bool)
     | Wait(group: Int, rest: Array[Cmd[M]], parent: Int)
     | Stop
+
+pure fn copyKey(scope: &String?) -> String? {
+    if scope is Some(key) {
+        return Some(key.clone())
+    }
+    None
+}
+
+/// The children of a sequence, each tied to scope when there is one, since
+/// they are expanded later, one at a time.
+pure fn scopedAll[M](cs: Array[Cmd[M]], scope: &String?) -> Array[Cmd[M]] {
+    if scope is Some(key) {
+        let mut out = Array.empty[Cmd[M]]()
+        for c in cs {
+            out.push(scoped(key.clone(), c))
+        }
+        return out
+    }
+    cs
+}
 
 type Outcome[Model, M] = {
     model Model
@@ -1033,7 +1111,7 @@ fn advance[Model, M](app: App[Model, M], model: Model, msg: M, now: i64) -> Outc
         stop: exStop
         alarms: exAlarms
         effects: exEffects
-    } = expand(stepCmd, now, -1)
+    } = expand(stepCmd, now, -1, None)
     Ok(Outcome {
         model: stepModel
         quit: exStop
@@ -1045,7 +1123,7 @@ fn advance[Model, M](app: App[Model, M], model: Model, msg: M, now: i64) -> Outc
 /// Expands a command into effects in the order it was written, with the work
 /// it starts counted in group. `Quit` is a stop marker after everything before
 /// it; commands after it are dropped.
-pure fn expand[M](cmd: Cmd[M], now: i64, group: Int) -> Expanded[M] {
+pure fn expand[M](cmd: Cmd[M], now: i64, group: Int, scope: String?) -> Expanded[M] {
     let mut alarms = Array.empty[Alarm[M]]()
     let mut effects = Array.empty[Effect[M]]()
     let mut stop = false
@@ -1061,7 +1139,7 @@ pure fn expand[M](cmd: Cmd[M], now: i64, group: Int) -> Expanded[M] {
                 if stop {
                     break
                 }
-                let ex = expand(c, now, group)
+                let ex = expand(c, now, group, copyKey(&scope))
                 alarms.appendAll(ex.alarms)
                 effects.appendAll(ex.effects)
                 if ex.stop {
@@ -1069,14 +1147,20 @@ pure fn expand[M](cmd: Cmd[M], now: i64, group: Int) -> Expanded[M] {
                 }
             }
         }
-        Sequence(cs) -> effects.push(Effect.Seq(cs, group, true))
-        Task(run) -> effects.push(Effect.Start(run, group))
-        After(ms, tag) -> alarms.push(Alarm.At(satAdd(now, ms), tag, group))
-        Read(path, tag) -> effects.push(Effect.Load(path, tag, group))
+        Sequence(cs) -> effects.push(Effect.Seq(scopedAll(cs, &scope), group, true))
+        Task(run) -> effects.push(Effect.Start(run, group, copyKey(&scope)))
+        After(ms, tag) -> alarms.push(Alarm.At(satAdd(now, ms), tag, group, copyKey(&scope)))
+        Read(path, tag) -> effects.push(Effect.Load(path, tag, group, copyKey(&scope)))
         Spawn(program, args, tag) -> effects.push(Effect.Launch(program, args, tag))
         Request(kind, payload, tag) -> effects.push(Effect.Ask(kind, payload, tag))
         Print(text) -> effects.push(Effect.Say(text))
         Title(text) -> effects.push(Effect.Name(text))
+        Scoped(key, inner) -> {
+            let ex = expand(inner.into(), now, group, Some(key))
+            alarms.appendAll(ex.alarms)
+            effects.appendAll(ex.effects)
+            stop = ex.stop
+        }
     }
     Expanded {
         stop: stop

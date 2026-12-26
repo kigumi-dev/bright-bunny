@@ -1,0 +1,102 @@
+import alloc from std/alloc
+
+/// Work started under `Cmd.Scoped` that is still out: its scope key, the
+/// generation its message lands with, and its sequence group.
+type Out = {
+    key String
+    gen Int
+    group Int
+}
+
+/// Scoped work still out. A message whose generation is no longer here comes
+/// from work whose scope closed, and is dropped.
+type Scopes = {
+    mut out Array[Out]
+    mut next Int
+}
+
+fn scopesOf() -> Scopes {
+    Scopes {
+        out: Array.empty[Out]()
+        next: 0
+    }
+}
+
+/// Records new work under key and answers the generation its message lands
+/// with.
+fn Scopes.open(mut self, key: String, group: Int) -> Int {
+    let gen = self.next
+    self.next = self.next + 1
+    self.out.push(Out {
+        key: key
+        gen: gen
+        group: group
+    })
+    gen
+}
+
+/// Forgets the work whose message carries gen, answering whether it was still
+/// out; when it was not, its scope closed and it is already accounted for.
+fn Scopes.landed(mut self, gen: Int) -> Bool {
+    let mut keep = Array.empty[Out]()
+    let mut found = false
+    for o in &self.out {
+        if o.gen == gen {
+            found = true
+        } else {
+            keep.push(Out {
+                key: o.key.clone()
+                gen: o.gen
+                group: o.group
+            })
+        }
+    }
+    self.out = keep
+    found
+}
+
+/// Gives up the work whose key is not in open and answers the sequence group
+/// of each piece given up.
+fn Scopes.close(mut self, open: &Array[String]) -> Array[Int] {
+    let mut keep = Array.empty[Out]()
+    let mut closed = Array.empty[Int]()
+    for o in &self.out {
+        if open.contains(o.key.clone()) {
+            keep.push(Out {
+                key: o.key.clone()
+                gen: o.gen
+                group: o.group
+            })
+        } else {
+            closed.push(o.group)
+        }
+    }
+    self.out = keep
+    closed
+}
+
+/// The scope keys the model's subscriptions name. Reading them here keeps the
+/// borrow of the model inside this call.
+fn scopeKeys[Model, M](app: App[Model, M], model: &Model) -> Array[String] {
+    let raw = (app.subs)(model)
+    let mut keys = Array.empty[String]()
+    for s in flatten(&raw) {
+        if s is Sub.Scope(key) {
+            keys.push(key)
+        }
+    }
+    keys
+}
+
+// No task.spawn + task.race to interrupt the work: either one in this package
+// makes `kigumi check` run for minutes.
+async fn guarded[M](work: Future[M], done: alloc.Shared[Array[Landed[M]]], group: Int, gen: Int) {
+    let m = await work
+    done.withMut(move (q: &mut Array[Landed[M]]) => {
+        q.push(Landed {
+            msg: m
+            group: group
+            scope: gen
+        })
+    })
+}

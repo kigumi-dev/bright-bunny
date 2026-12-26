@@ -1,0 +1,103 @@
+import task from std/task
+import test from std/test
+import time from std/time
+import sty from github.com/kigumi-dev/exp/style
+
+type ScModel = {
+    log String
+    on Bool
+}
+
+type ScMsg =
+    | Got(c: String)
+    | Off
+    | Done
+
+pure fn scStep(m: ScModel, msg: ScMsg) -> Step[ScModel, ScMsg] {
+    match msg {
+        Got(c) -> still(ScModel {
+            log: m.log.concat(c)
+            on: m.on
+        })
+        Off -> still(ScModel {
+            log: m.log
+            on: false
+        })
+        Done -> Step {
+            model: m
+            cmd: Cmd.Quit
+        }
+    }
+}
+
+pure fn scView(m: &ScModel) -> Node[ScMsg] {
+    Node.Text("log=${m.log}")
+}
+
+pure fn scSubs(m: &ScModel) -> Sub[ScMsg] {
+    if m.on {
+        return Sub.Scope("page")
+    }
+    Sub.NoSub
+}
+
+async fn after(ms: Int, msg: ScMsg) -> ScMsg {
+    await task.sleep(time.Duration.millis(ms))
+    msg
+}
+
+fn scRun(on: Bool, cmd: Cmd[ScMsg]) -> ScModel! {
+    let s = script(20, 1, Array.empty[Bytes](), 1)
+    let start = Step {
+        model: ScModel {
+            log: ""
+            on: on
+        }
+        cmd: cmd
+    }
+    let app = App {
+        init: () => still(ScModel {
+            log: ""
+            on: on
+        })
+        update: scStep
+        view: scView
+        subs: scSubs
+    }
+    runWithStep(s.clone(), sty.Profile.NoColor, app, start)
+}
+
+pure fn quitAfter(ms: Int) -> Cmd[ScMsg] {
+    Cmd.Task((ctx: Ctx) => after(ms, ScMsg.Done))
+}
+
+test "scoped work delivers while its scope is named" {
+    let steps = Cmd.Sequence(Array.of[Cmd[ScMsg]](Cmd.Task((ctx: Ctx) => after(20, ScMsg.Got("a"))), Cmd.Task((ctx: Ctx) => after(0, ScMsg.Got("b")))))
+    let m = scRun(true, Cmd.Sequence(Array.of[Cmd[ScMsg]](scoped("page", steps), Cmd.Emit(ScMsg.Done))))?
+    test.expectEq(m.log, "ab")?
+}
+
+test "work for a scope that is not named does not start" {
+    let both = Cmd.Batch(Array.of[Cmd[ScMsg]](scoped("page", Cmd.Task((ctx: Ctx) => after(0, ScMsg.Got("s")))), Cmd.Task((ctx: Ctx) => after(0, ScMsg.Got("t"))), quitAfter(40)))
+    let m = scRun(false, both)?
+    test.expectEq(m.log, "t")?
+}
+
+test "closing the scope drops the message of work still out" {
+    let cmd = Cmd.Batch(Array.of[Cmd[ScMsg]](scoped("page", Cmd.Task((ctx: Ctx) => after(30, ScMsg.Got("late")))), Cmd.Emit(ScMsg.Off), quitAfter(80)))
+    let m = scRun(true, cmd)?
+    test.expectEq(m.log, "")?
+}
+
+test "an After in a closed scope does not fire" {
+    let cmd = Cmd.Batch(Array.of[Cmd[ScMsg]](scoped("page", Cmd.After(30, () => ScMsg.Got("x"))), Cmd.Emit(ScMsg.Off), quitAfter(80)))
+    let m = scRun(true, cmd)?
+    test.expectEq(m.log, "")?
+}
+
+test "a sequence whose scope closes moves on instead of waiting" {
+    let steps = Cmd.Sequence(Array.of[Cmd[ScMsg]](Cmd.Task((ctx: Ctx) => after(30, ScMsg.Got("a"))), Cmd.Task((ctx: Ctx) => after(0, ScMsg.Got("b")))))
+    let cmd = Cmd.Batch(Array.of[Cmd[ScMsg]](Cmd.Sequence(Array.of[Cmd[ScMsg]](scoped("page", steps), Cmd.Emit(ScMsg.Got("after")))), Cmd.Emit(ScMsg.Off), quitAfter(80)))
+    let m = scRun(true, cmd)?
+    test.expectEq(m.log, "after")?
+}

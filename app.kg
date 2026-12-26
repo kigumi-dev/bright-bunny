@@ -1,3 +1,4 @@
+import alloc from std/alloc
 import os from std/os
 import task from std/task
 
@@ -26,6 +27,13 @@ import task from std/task
 ///
 /// `Request` hands a named effect to the handler given to `runRequest`; the
 /// handler runs on the loop's thread.
+///
+/// `Scoped(key, cmd)` ties the tasks, reads, `After`s and sequences in `cmd` to
+/// the lifetime of `Sub.Scope(key)`, like work bound to a reactea `Scope`. When
+/// the subscriptions stop naming the key, work still out is given up: its
+/// message is dropped and a sequence waiting on it moves on, though the future
+/// itself runs to its end (or until the program quits). Work started while the
+/// key is not named does not start at all. Build it with `scoped`.
 pub type Cmd[M] =
     | NoCmd
     | Emit(msg: M)
@@ -38,7 +46,13 @@ pub type Cmd[M] =
     | Request(kind: String, payload: String, tag: pure fn(RequestResult) -> M)
     | Print(text: String)
     | Title(text: String)
+    | Scoped(key: String, cmd: alloc.Box[Cmd[M]])
     | Quit
+
+/// Ties the work in `cmd` to `Sub.Scope(key)`.
+pub pure fn scoped[M](key: String, cmd: Cmd[M]) -> Cmd[M] {
+    Cmd.Scoped(key, alloc.Box.new(cmd))
+}
 
 /// What a `Task` runs with: the host when there is one (None under a scripted
 /// backend) and the runtime's pool for blocking work.
@@ -57,12 +71,14 @@ pub type RequestResult =
 /// to be torn down by hand. An `Every` interval of 0 or less is treated as
 /// 1 ms. `Tick` is `Every` that also hands over when it fired, like bubbletea's
 /// `Tick`: milliseconds on the runtime's monotonic clock since the program
-/// started (the scripted clock under `Script`).
+/// started (the scripted clock under `Script`). `Scope(key)` keeps the work
+/// started with `scoped(key, ...)` alive; see `Cmd.Scoped`.
 pub type Sub[M] =
     | NoSub
     | Every(ms: i64, tag: pure fn() -> M)
     | Tick(ms: i64, tag: pure fn(i64) -> M)
     | OnResize(tag: pure fn(Int, Int) -> M)
+    | Scope(key: String)
     | Subs(subs: Array[Sub[M]])
 
 /// What `update` returns: the next model and what to do about it.
@@ -111,6 +127,7 @@ pub pure fn mapCmd[A, B](c: Cmd[A], f: escaping pure fn(A) -> B) -> Cmd[B] {
         Request(kind, payload, tag) -> Cmd.Request(kind, payload, (r: RequestResult) => f(tag(r)))
         Print(text) -> Cmd.Print(text)
         Title(text) -> Cmd.Title(text)
+        Scoped(key, inner) -> Cmd.Scoped(key, alloc.Box.new(mapCmd(inner.into(), f)))
         Quit -> Cmd.Quit
     }
 }
@@ -134,6 +151,7 @@ pub pure fn mapSub[A, B](s: Sub[A], f: escaping pure fn(A) -> B) -> Sub[B] {
         Every(ms, tag) -> Sub.Every(ms, () => f(tag()))
         Tick(ms, tag) -> Sub.Tick(ms, (at: i64) => f(tag(at)))
         OnResize(tag) -> Sub.OnResize((w: Int, h: Int) => f(tag(w, h)))
+        Scope(key) -> Sub.Scope(key)
         Subs(list) -> Sub.Subs(mapSubs(list, f))
     }
 }
@@ -145,6 +163,7 @@ pub pure fn flatten[M](s: &Sub[M]) -> Array[Sub[M]] {
         Every(ms, tag) -> Array.of(Sub.Every(ms, tag))
         Tick(ms, tag) -> Array.of(Sub.Tick(ms, tag))
         OnResize(tag) -> Array.of(Sub.OnResize(tag))
+        Scope(key) -> Array.of(Sub.Scope(key.clone()))
         Subs(list) -> {
             let mut out = Array.empty[Sub[M]]()
             for child in list {
