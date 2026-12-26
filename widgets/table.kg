@@ -150,6 +150,29 @@ pub pure fn tableResize(t: Table, height: Int) -> Table {
     }
 }
 
+/// Replaces the rows, keeping the columns, the height and the scroll position,
+/// with the selection at `at` and scrolled only as far as needed to show it.
+pub pure fn tableSetRows(t: Table, rows: Array[Array[String]], at: Int) -> Table {
+    let Table {
+        columns
+        rows: oldRows
+        at: oldAt
+        top
+        height
+    } = t
+    let _ = oldRows
+    let _ = oldAt
+    let n = rows.len().toInt() || 0
+    let at2 = tableClampAt(at, n)
+    Table {
+        columns: columns
+        rows: rows
+        at: at2
+        top: tableFollow(n, at2, top, tableBodyRows(height))
+        height: height
+    }
+}
+
 /// Applies one selection change and scrolls only as far as needed.
 pub pure fn tableStep(t: Table, msg: TableMsg) -> Table {
     let Table {

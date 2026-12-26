@@ -126,3 +126,28 @@ test "a table is one focus stop and hears keys only while focused" {
     test.expectEq(tui.focusAt(&blurred) is None, true)?
     test.expectEq(tui.dispatch(&blurred, key.plain(key.Code.Down)) is None, true)?
 }
+
+pure fn rowsUpTo(count: Int) -> Array[Array[String]] {
+    let mut out = Array.empty[Array[String]]()
+    for n in 0..count {
+        out.push(Array.of[String]("${n}", "new${n}", "u"))
+    }
+    out
+}
+
+test "new rows keep the scroll position while the selection stays visible" {
+    let t = tableStep(table(columns(), tenRows(), 0, 4), TableMsg.Move(6))
+    test.expectEq(tableTop(&t), 4)?
+    let u = tableSetRows(t, rowsUpTo(10), 5)
+    test.expectEq(tableAt(&u), 5)?
+    test.expectEq(tableTop(&u), 4)?
+    test.expectEq(tableHeight(&u), 4)?
+    test.expectEq(tableColumns(&u).len(), 3)?
+}
+
+test "new rows clamp the selection and scroll back to it" {
+    let t = tableStep(table(columns(), tenRows(), 0, 4), TableMsg.Move(9))
+    let u = tableSetRows(t, rowsUpTo(3), 9)
+    test.expectEq(tableAt(&u), 2)?
+    test.expectEq(tableTop(&u), 0)?
+}
