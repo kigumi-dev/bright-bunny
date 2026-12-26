@@ -223,6 +223,10 @@ pure fn collect[M](n: &Node[M], cols: Int, rows: Int, reserved: Array[String], f
         Styled(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Cursor(_, _, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Screen(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Overlay(_, top, at) -> {
+            let r = placed(at.x, at.y, at.width, at.height, cols, rows)
+            collectKid(top, r.width, r.height, reserved, focused, lk)
+        }
         Bordered(_, _, kid) -> {
             let slot = inner(cols, rows)
             collectKid(kid, slot.cols, slot.rows, reserved, focused, lk)

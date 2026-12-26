@@ -1,0 +1,168 @@
+import alloc from std/alloc
+import math from std/math
+import text from std/text
+import fit from github.com/kigumi-dev/exp/ansi
+
+const sgrReset: String = "\u{1b}[0m"
+
+/// The cells an overlay takes in its box.
+type Area = {
+    x Int
+    y Int
+    width Int
+    height Int
+}
+
+/// A placement resolved against a `cols` x `rows` box, clipped to it.
+pure fn placed(x: Int, y: Int, width: Int, height: Int, cols: Int, rows: Int) -> Area {
+    let w = if width <= 0 || width > cols {
+        cols
+    } else {
+        width
+    }
+    let h = if height <= 0 || height > rows {
+        rows
+    } else {
+        height
+    }
+    let left = if x == center {
+        (cols - w) / 2
+    } else {
+        x
+    }
+    let top = if y == center {
+        (rows - h) / 2
+    } else {
+        y
+    }
+    let x2 = math.min(math.max(0, left), cols)
+    let y2 = math.min(math.max(0, top), rows)
+    Area {
+        x: x2
+        y: y2
+        width: math.min(w, cols - x2)
+        height: math.min(h, rows - y2)
+    }
+}
+
+pure fn drawOverlay[M](base: &alloc.Box[Node[M]], top: &alloc.Box[Node[M]], r: Area, cols: Int, rows: Int, lk: Look) -> Array[String] {
+    let under = box(drawOnly(base, cols, rows, lk), cols, rows)
+    if r.width <= 0 || r.height <= 0 {
+        return under
+    }
+    let over = box(drawOnly(top, r.width, r.height, lk), r.width, r.height)
+    let mut out = Array.empty[String]()
+    for i in 0..under.len() {
+        let line = under.get(i) || ""
+        let row = i.toInt() || 0
+        if row >= r.y && row < r.y + r.height {
+            let piece = over.get((row - r.y).toUsize() || 0) || ""
+            let bits = splitLine(&line, &lk.width)
+            out.push(cellsOf(&bits, 0, r.x).concat(piece).concat(sgrReset).concat(cellsOf(&bits, r.x + r.width, cols)))
+        } else {
+            out.push(line)
+        }
+    }
+    out
+}
+
+/// A piece of a drawn line, which holds only SGR sequences and printable
+/// grapheme clusters.
+type Bit =
+    | Sgr(code: String)
+    | Cell(cluster: String, width: Int)
+
+pure fn cellOf(cluster: String, w: &fit.WidthOpts) -> Bit {
+    let width = fit.clusterWidthWith(&cluster, w)
+    Bit.Cell(cluster, width)
+}
+
+pure fn splitLine(s: &String, w: &fit.WidthOpts) -> Array[Bit] {
+    let mut out = Array.empty[Bit]()
+    let mut esc = text.StringBuilder.new()
+    let mut escLen = 0
+    let mut cluster = text.StringBuilder.new()
+    let mut br = text.breaker()
+    for c in s.chars() {
+        let p = c.toInt()
+        if escLen > 0 {
+            esc.push(text.fromChar(c))
+            escLen = escLen + 1
+            if escLen > 2 && p >= 0x40 && p <= 0x7e {
+                out.push(Bit.Sgr(esc.freeze() || ""))
+                esc = text.StringBuilder.new()
+                escLen = 0
+            }
+        } else if p == 0x1b {
+            if !cluster.isEmpty() {
+                out.push(cellOf(cluster.freeze() || "", w))
+                cluster = text.StringBuilder.new()
+            }
+            esc.push(text.fromChar(c))
+            escLen = 1
+        } else {
+            let b = br.step(c)
+            br = b.next
+            if b.boundary && !cluster.isEmpty() {
+                out.push(cellOf(cluster.freeze() || "", w))
+                cluster = text.StringBuilder.new()
+            }
+            cluster.push(text.fromChar(c))
+        }
+    }
+    if !cluster.isEmpty() {
+        out.push(cellOf(cluster.freeze() || "", w))
+    }
+    out
+}
+
+pure fn isReset(code: &String) -> Bool {
+    let c = code.clone()
+    c == sgrReset || c == "\u{1b}[m"
+}
+
+/// The cells from `from` up to `upto` of a split line, opening with the style
+/// in force at `from` and closing it. A wide cluster cut by either end turns
+/// into spaces, so the result is exactly `upto - from` cells wide.
+pure fn cellsOf(bits: &Array[Bit], from: Int, upto: Int) -> String {
+    if upto <= from {
+        return ""
+    }
+    let mut style = text.StringBuilder.new()
+    let mut body = text.StringBuilder.new()
+    let mut col = 0
+    for b in bits {
+        if col >= upto {
+            break
+        }
+        match b {
+            Sgr(code) -> if col < from {
+                if isReset(code) {
+                    style = text.StringBuilder.new()
+                } else {
+                    style.push(code.clone())
+                }
+            } else {
+                body.push(code.clone())
+            }
+            Cell(cluster, width) -> {
+                let end = col + width
+                if end > from {
+                    let start = math.max(col, from)
+                    let stop = math.min(end, upto)
+                    if col < from || end > upto {
+                        body.push(" ".repeat((stop - start).toUsize() || 0))
+                    } else {
+                        body.push(cluster.clone())
+                    }
+                }
+                col = end
+            }
+        }
+    }
+    let filled = math.max(from, math.min(col, upto))
+    if filled < upto {
+        body.push(" ".repeat((upto - filled).toUsize() || 0))
+    }
+    (style.freeze() || "").concat(body.freeze() || "").concat(sgrReset)
+}

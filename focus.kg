@@ -44,6 +44,10 @@ pure fn stopsAt[M](n: &Node[M], cols: Int, rows: Int) -> Array[Bool] {
         Inert(kid) -> Array.empty[Bool]()
         Wrapped(s, opts) -> Array.empty[Bool]()
         Screen(mode, kid) -> stopsKid(kid, cols, rows)
+        Overlay(base, top, at) -> {
+            let r = placed(at.x, at.y, at.width, at.height, cols, rows)
+            stopsKid(top, r.width, r.height)
+        }
         Sized(build) -> {
             let child = build(cols, rows)
             stopsAt(&child, cols, rows)

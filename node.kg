@@ -23,6 +23,7 @@ pub type Node[M] =
     | Sized(build: pure fn(Int, Int) -> Node[M])
     | Wrapped(s: String, opts: ansi.WrapOpts)
     | Screen(mode: ScreenMode, kid: alloc.Box[Node[M]])
+    | Overlay(base: alloc.Box[Node[M]], top: alloc.Box[Node[M]], at: Placement)
 
 /// Where the view is drawn: on the alt screen, or inline below the cursor in
 /// the normal screen, which keeps the scrollback.
@@ -134,6 +135,46 @@ pub pure fn wrappedWith[M](s: String, opts: ansi.WrapOpts) -> Node[M] {
     Node.Wrapped(s, opts)
 }
 
+/// Where an overlay sits in its box, as in reactea: a width or height of 0 or
+/// more than the box takes the whole axis, and `center` as `x` or `y` centres
+/// it on that axis; otherwise `x` and `y` count cells from the top left.
+pub type Placement = {
+    pub x Int
+    pub y Int
+    pub width Int
+    pub height Int
+}
+
+/// Centres an overlay on an axis when given as `Placement.x` or `Placement.y`.
+pub const center: Int = -1
+
+/// An overlay of the given size in the middle of its box.
+pub pure fn centered(width: Int, height: Int) -> Placement {
+    Placement {
+        x: center
+        y: center
+        width: width
+        height: height
+    }
+}
+
+/// An overlay that covers its whole box.
+pub pure fn whole() -> Placement {
+    Placement {
+        x: 0
+        y: 0
+        width: 0
+        height: 0
+    }
+}
+
+/// Draws `top` over `base` at `at`. While it is there `base` takes no input
+/// and shows no cursor, and the focus helpers see only `top`. Messages that are
+/// not input still reach `update`, as under a reactea modal.
+pub pure fn overlay[M](base: Node[M], top: Node[M], at: Placement) -> Node[M] {
+    Node.Overlay(alloc.Box.new(base), alloc.Box.new(top), at)
+}
+
 /// Draws the view on the alt screen, whatever `Options.screen` says.
 pub pure fn altScreen[M](kid: Node[M]) -> Node[M] {
     Node.Screen(ScreenMode.AltScreen, alloc.Box.new(kid))
@@ -189,5 +230,6 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Sized(build) -> Node.Sized((cols: Int, rows: Int) => mapNode(build(cols, rows), f))
         Wrapped(s, opts) -> Node.Wrapped(s, opts)
         Screen(mode, kid) -> Node.Screen(mode, mapKid(kid, f))
+        Overlay(base, top, at) -> Node.Overlay(mapKid(base, f), mapKid(top, f), at)
     }
 }

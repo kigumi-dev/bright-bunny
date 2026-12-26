@@ -1,0 +1,114 @@
+import test from std/test
+import text from std/text
+import fit from github.com/kigumi-dev/exp/ansi
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+type Ov = Base | Top
+
+pure fn rows3() -> Node[Ov] {
+    column(Array.of[Node[Ov]](Node.Text("aaaaa"), Node.Text("bbbbb"), Node.Text("ccccc")))
+}
+
+fn seen(lines: &Array[String]) -> Array[String] {
+    let mut out = Array.empty[String]()
+    for l in lines {
+        out.push(fit.visible(l))
+    }
+    out
+}
+
+test "an overlay is drawn over its base where the placement puts it" {
+    let n = overlay(rows3(), Node.Text("XY"), centered(2, 1))
+    let lines = render(&n, 5, 3, sty.Profile.NoColor)
+    let got = seen(&lines)
+    test.expectEq(got.get(0) || "", "aaaaa")?
+    test.expectEq(got.get(1) || "", "bXYbb")?
+    test.expectEq(got.get(2) || "", "ccccc")?
+    for l in &lines {
+        test.expectEq(text.stringWidth(fit.visible(l)), 5)?
+    }
+}
+
+test "a placement with no size covers the whole box" {
+    let n = overlay(rows3(), Node.Text("top"), whole())
+    let got = seen(&render(&n, 5, 3, sty.Profile.NoColor))
+    test.expectEq(got.get(0) || "", "top  ")?
+    test.expectEq(got.get(2) || "", "     ")?
+}
+
+test "a placement off the edge is clipped to the box" {
+    let at = Placement {
+        x: 3
+        y: 2
+        width: 4
+        height: 4
+    }
+    let got = seen(&render(&overlay(rows3(), Node.Text("WXYZ"), at), 5, 3, sty.Profile.NoColor))
+    test.expectEq(got.get(2) || "", "cccWX")?
+}
+
+test "a wide character cut by the overlay becomes a space" {
+    let base: Node[Ov] = Node.Text("\u{3042}\u{3044}\u{3046}")
+    let at = Placement {
+        x: 1
+        y: 0
+        width: 1
+        height: 1
+    }
+    let got = seen(&render(&overlay(base, Node.Text("X"), at), 6, 1, sty.Profile.NoColor))
+    test.expectEq(got.get(0) || "", " X\u{3044}\u{3046}")?
+}
+
+test "the base keeps its colour on both sides of the overlay" {
+    let red = sty.plain().withFg(sty.red())
+    let base: Node[Ov] = styled(Node.Text("aaaaa"), red)
+    let at = Placement {
+        x: 2
+        y: 0
+        width: 1
+        height: 1
+    }
+    let lines = render(&overlay(base, Node.Text("X"), at), 5, 1, sty.Profile.Basic16)
+    let line = lines.get(0) || ""
+    let open = red.open(sty.Profile.Basic16)
+    let parts = line.split("X")
+    test.expectEq(parts.len(), 2)?
+    test.expectEq((parts.get(1) || "").contains(open), true)?
+    test.expectEq(fit.visible(&line), "aaXaa")?
+}
+
+pure fn keyed() -> Node[Ov] {
+    overlay(Node.Text("base") |> onKeyName("b", Ov.Base), Node.Text("top") |> onKeyName("t", Ov.Top), centered(3, 1))
+}
+
+test "only the overlay hears keys" {
+    let n = keyed()
+    test.expectEq(dispatch(&n, key.plain(key.Code.Rune('b'))) is Some(_), false)?
+    test.expectEq(dispatch(&n, key.plain(key.Code.Rune('t'))) is Some(Ov.Top), true)?
+}
+
+test "the cursor comes from the overlay, offset by its placement" {
+    let base: Node[Ov] = cursorAt(Node.Text("base"), 0, 0)
+    let at = Placement {
+        x: 2
+        y: 1
+        width: 3
+        height: 1
+    }
+    let n = overlay(base, cursorAt(Node.Text("top"), 1, 0), at)
+    let spot = cursorOf(&n, 10, 3)
+    test.expectEq(spot is Some(_), true)?
+    if spot is Some(s) {
+        test.expectEq(s.col, 3)?
+        test.expectEq(s.row, 1)?
+    }
+    let bare: Node[Ov] = overlay(cursorAt(Node.Text("base"), 0, 0), Node.Text("top"), at)
+    test.expectEq(cursorOf(&bare, 10, 3) is Some(_), false)?
+}
+
+test "the focus ring is the overlay's" {
+    let base: Node[Ov] = column(Array.of[Node[Ov]](focus[Ov](Node.Text("a"), false), focus[Ov](Node.Text("b"), false), focus[Ov](Node.Text("c"), false)))
+    let top: Node[Ov] = column(Array.of[Node[Ov]](focus[Ov](Node.Text("x"), true), focus[Ov](Node.Text("y"), false)))
+    test.expectEq(focusCount(&overlay(base, top, whole())), 2)?
+}

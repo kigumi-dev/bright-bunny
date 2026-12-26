@@ -58,6 +58,7 @@ pure fn sameMode(a: ScreenMode, b: ScreenMode) -> Bool {
 pure fn screenOf[M](n: &Node[M]) -> ScreenMode? {
     match n {
         Screen(mode, kid) -> Some(mode)
+        Overlay(base, _, _) -> base.with((c: &Node[M]) => screenOf(c))
         OnKey(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
         OnPaste(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
         Reserve(_, kid) -> kid.with((c: &Node[M]) => screenOf(c))
