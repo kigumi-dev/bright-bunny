@@ -1,0 +1,89 @@
+import alloc from std/alloc
+import key from github.com/kigumi-dev/exp/ansi
+
+/// The message the deepest mouse handler under the event's cell answers,
+/// asking from the inside out, each in coordinates relative to its own box.
+/// An overlay hides what is under it and an inert subtree takes nothing.
+pure fn mouseHit[M](n: &Node[M], ev: key.MouseEvent, x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> M? {
+    if cols <= 0 || rows <= 0 || ev.x < x || ev.y < y || ev.x >= x + cols || ev.y >= y + rows {
+        return None
+    }
+    match n {
+        Text(_) -> None
+        Ansi(_) -> None
+        Wrapped(_, _) -> None
+        Column(kids) -> mouseColumn(kids, ev, x, y, cols, rows, lk)
+        Row(kids) -> mouseRow(kids, ev, x, y, cols, rows, lk)
+        Fixed(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Flex(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Styled(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Bordered(_, _, kid) -> {
+            let slot = inner(cols, rows)
+            mouseOnly(kid, ev, x + slot.dx, y + slot.dy, slot.cols, slot.rows, lk)
+        }
+        OnKey(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        OnPaste(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Reserve(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Focus(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Inert(_) -> None
+        Cursor(_, _, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Screen(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
+        Overlay(_, top, at) -> {
+            let r = placed(at.x, at.y, at.width, at.height, cols, rows)
+            mouseOnly(top, ev, x + r.x, y + r.y, r.width, r.height, lk)
+        }
+        OnMouse(h, kid) -> {
+            let deeper = mouseOnly(kid, ev, x, y, cols, rows, lk)
+            if deeper is Some(_) {
+                return deeper
+            }
+            h(localTo(ev, x, y))
+        }
+        Sized(build) -> {
+            let child = build(cols, rows)
+            mouseHit(&child, ev, x, y, cols, rows, lk)
+        }
+    }
+}
+
+pure fn mouseOnly[M](kid: &alloc.Box[Node[M]], ev: key.MouseEvent, x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> M? {
+    kid.with((n: &Node[M]) => mouseHit(n, ev, x, y, cols, rows, lk))
+}
+
+pure fn mouseColumn[M](kids: &Array[Node[M]], ev: key.MouseEvent, x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> M? {
+    let heights = sharesAlong(kids, rows, Axis.Vertical, cols, lk)
+    let mut top = y
+    for i in 0..kids.len() {
+        let h = heights.get(i) || 0
+        if h > 0 && ev.y >= top && ev.y < top + h {
+            return kids.with(i, (n: &Node[M]) => mouseHit(n, ev, x, top, cols, h, lk)) || None
+        }
+        top = top + h
+    }
+    None
+}
+
+pure fn mouseRow[M](kids: &Array[Node[M]], ev: key.MouseEvent, x: Int, y: Int, cols: Int, rows: Int, lk: Look) -> M? {
+    let widths = sharesAlong(kids, cols, Axis.Horizontal, rows, lk)
+    let mut left = x
+    for i in 0..kids.len() {
+        let w = widths.get(i) || 0
+        if w > 0 && ev.x >= left && ev.x < left + w {
+            return kids.with(i, (n: &Node[M]) => mouseHit(n, ev, left, y, w, rows, lk)) || None
+        }
+        left = left + w
+    }
+    None
+}
+
+pure fn localTo(ev: key.MouseEvent, x: Int, y: Int) -> key.MouseEvent {
+    key.MouseEvent {
+        x: ev.x - x
+        y: ev.y - y
+        button: ev.button
+        action: ev.action
+        shift: ev.shift
+        alt: ev.alt
+        ctrl: ev.ctrl
+    }
+}

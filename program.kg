@@ -32,6 +32,14 @@ pub type AmbiguousFrom =
     | Narrow
     | Wide
 
+/// Which mouse reports the terminal sends: none, button presses and releases,
+/// those plus motion while a button is held, or all motion.
+pub type MouseMode =
+    | NoMouse
+    | Clicks
+    | CellMotion
+    | AllMotion
+
 /// How a program meets the terminal, in the spirit of bubbletea's program
 /// options. `screen` is the default the view can override with `altScreen` or
 /// `inline`; `input` and `output` choose the devices, so a program whose stdin
@@ -39,7 +47,8 @@ pub type AmbiguousFrom =
 /// messages sent from outside the program, like bubbletea's `Program.Send`.
 /// `inputHandler` sees every input event before the view's handlers, even under
 /// an overlay or an inert view, like reactea's `WithInputHandler`; an event it
-/// answers with a message goes no further.
+/// answers with a message goes no further. `mouse` turns mouse reports on for
+/// `onMouse`, `onClick` and `onWheel`; they are dispatched on the alt screen.
 pub type Options[M] = {
     pub mut screen ScreenMode
     pub mut input term.InputFrom
@@ -47,6 +56,7 @@ pub type Options[M] = {
     pub mut inbox sync.Receiver[M]?
     pub mut ambiguous AmbiguousFrom
     pub mut inputHandler (pure fn(&keys.Event) -> M?)?
+    pub mut mouse MouseMode
 }
 
 /// The alt screen, input from stdin or `/dev/tty` when stdin is redirected,
@@ -59,6 +69,7 @@ pub pure fn options[M]() -> Options[M] {
         inbox: None
         ambiguous: AmbiguousFrom.FromEnv
         inputHandler: None
+        mouse: MouseMode.NoMouse
     }
 }
 
@@ -246,6 +257,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
         inbox: givenInbox
         ambiguous: _
         inputHandler: inputHandler
+        mouse: mouseMode
     } = opts
     let mut inbox = givenInbox
     let exec = task.currentThreadExecutor()
@@ -272,7 +284,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
     let mut dirty = true
     let mut size = initialSize(&b)
     let mut view = (app.view)(&model)
-    let mut shown = display(screenOf(&view) || defaultMode)
+    let mut shown = display(screenOf(&view) || defaultMode, mouseMode)
     let mut pending = "".toBytes()
     let mut pendingAt: i64 = -1
     let mut holdingEscape = false
@@ -621,8 +633,11 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                 match event {
                     keys.Event.KeyPress(k) -> dispatchKey(&hs, k)
                     keys.Event.Paste(t) -> dispatchPasted(&hs, t)
-                    // No mouse mode is enabled yet, so no reports arrive.
-                    keys.Event.Mouse(_) -> None
+                    keys.Event.Mouse(m) -> if shown.mode is ScreenMode.AltScreen {
+                        mouseHit(&view, m, 0, 0, size.cols, size.rows, lk)
+                    } else {
+                        None
+                    }
                 }
             }
             if hit is Some(msg) {

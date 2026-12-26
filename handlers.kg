@@ -244,6 +244,7 @@ pure fn collect[M](n: &Node[M], cols: Int, rows: Int, reserved: Array[String], f
         }
         OnKey(h, kid) -> withKey(collectKid(kid, cols, rows, reserved.clone(), focused, lk), h, reserved, focused)
         OnPaste(h, kid) -> withPaste(collectKid(kid, cols, rows, reserved, focused, lk), h, focused)
+        OnMouse(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Sized(build) -> {
             let child = build(cols, rows)
             collect(&child, cols, rows, reserved, focused, lk)

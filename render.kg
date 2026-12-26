@@ -53,6 +53,7 @@ pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
         Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, lk), cols, rows), st, lk.profile)
         Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, lk)
         OnKey(h, kid) -> drawOnly(kid, cols, rows, lk)
+        OnMouse(h, kid) -> drawOnly(kid, cols, rows, lk)
         OnPaste(h, kid) -> drawOnly(kid, cols, rows, lk)
         Focus(on, kid) -> drawOnly(kid, cols, rows, lk)
         Inert(kid) -> drawOnly(kid, cols, rows, lk)
@@ -527,6 +528,7 @@ pure fn sizing[M](n: &Node[M]) -> Sizing {
         Flex(weight, kid) -> Sizing.Weighted(weight)
         Styled(st, kid) -> through(kid)
         OnKey(h, kid) -> through(kid)
+        OnMouse(h, kid) -> through(kid)
         OnPaste(h, kid) -> through(kid)
         Focus(on, kid) -> through(kid)
         Inert(kid) -> through(kid)
@@ -589,6 +591,7 @@ pure fn outerSize[M](n: &Node[M], axis: Axis, cross: Int, lk: Look) -> Int {
         Flex(weight, kid) -> 0
         Styled(st, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnKey(h, kid) -> outerSizeKid(kid, axis, cross, lk)
+        OnMouse(h, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnPaste(h, kid) -> outerSizeKid(kid, axis, cross, lk)
         Focus(on, kid) -> outerSizeKid(kid, axis, cross, lk)
         Inert(kid) -> outerSizeKid(kid, axis, cross, lk)
@@ -760,6 +763,7 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -
             spotOnly(kid, x + slot.dx, y + slot.dy, slot.cols, slot.rows, lk)
         }
         OnKey(h, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        OnMouse(h, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         OnPaste(h, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Reserve(names, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Focus(on, kid) -> if on {

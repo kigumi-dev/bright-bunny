@@ -37,6 +37,7 @@ pure fn stopsAt[M](n: &Node[M], cols: Int, rows: Int) -> Array[Bool] {
             stopsKid(kid, slot.cols, slot.rows)
         }
         OnKey(h, kid) -> stopsKid(kid, cols, rows)
+        OnMouse(h, kid) -> stopsKid(kid, cols, rows)
         OnPaste(h, kid) -> stopsKid(kid, cols, rows)
         Reserve(names, kid) -> stopsKid(kid, cols, rows)
         Cursor(dx, dy, kid) -> stopsKid(kid, cols, rows)

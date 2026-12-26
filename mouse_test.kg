@@ -1,0 +1,113 @@
+import array from std/array
+import test from std/test
+import escape from github.com/kigumi-dev/exp/ansi
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+type Ms = | Pick(s: String)
+
+pure fn press(x: Int, y: Int) -> key.MouseEvent {
+    key.MouseEvent {
+        x: x
+        y: y
+        button: key.MouseButton.Left
+        action: key.MouseAction.Press
+        shift: false
+        alt: false
+        ctrl: false
+    }
+}
+
+pure fn named(name: String) -> pure fn(Int, Int) -> Ms? {
+    (x: Int, y: Int) => Some(Ms.Pick("${name} ${x},${y}"))
+}
+
+pure fn picked(n: &Node[Ms], ev: key.MouseEvent) -> String {
+    match mouseHit(n, ev, 0, 0, 10, 4, lookFor(sty.Profile.NoColor)) {
+        Some(Pick(s)) -> s
+        None -> "none"
+    }
+}
+
+test "a click goes to the handler under it, in that handler's own cells" {
+    let n: Node[Ms] = column(Array.of[Node[Ms]](onClick(Node.Text("aaa"), named("top")), onClick(Node.Text("bbb"), named("bottom"))))
+    test.expectEq(picked(&n, press(2, 1)), "bottom 2,0")?
+    test.expectEq(picked(&n, press(0, 0)), "top 0,0")?
+}
+
+pure fn outer(e: key.MouseEvent) -> Ms? {
+    Some(Ms.Pick("outer"))
+}
+
+pure fn quiet(e: key.MouseEvent) -> Ms? {
+    None
+}
+
+test "the deepest handler is asked first and can pass the event outwards" {
+    let inner: Node[Ms] = onClick(Node.Text("x"), named("inner"))
+    test.expectEq(picked(&onMouse(inner, outer), press(0, 0)), "inner 0,0")?
+    let silent: Node[Ms] = onMouse(Node.Text("x"), quiet)
+    test.expectEq(picked(&onMouse(silent, outer), press(0, 0)), "outer")?
+}
+
+test "a border shifts the cells a handler inside it sees" {
+    let n: Node[Ms] = bordered(onClick(Node.Text("x"), named("in")), sty.rounded(), sty.plain())
+    test.expectEq(picked(&n, press(1, 1)), "in 0,0")?
+    test.expectEq(picked(&n, press(0, 0)), "none")?
+}
+
+test "an overlay takes the clicks inside it and hides the base outside it" {
+    let base: Node[Ms] = onClick(Node.Text("base"), named("base"))
+    let at = Placement {
+        x: 2
+        y: 1
+        width: 3
+        height: 1
+    }
+    let n = overlay(base, onClick(Node.Text("top"), named("top")), at)
+    test.expectEq(picked(&n, press(3, 1)), "top 1,0")?
+    test.expectEq(picked(&n, press(0, 0)), "none")?
+}
+
+test "an inert subtree takes no clicks" {
+    let n: Node[Ms] = inert(onClick(Node.Text("x"), named("x")))
+    test.expectEq(picked(&n, press(0, 0)), "none")?
+}
+
+pure fn clickable(m: &AsModel) -> Node[AsMsg] {
+    column(Array.of[Node[AsMsg]](Node.Text("log=${m.log}"), onClick(Node.Text("button"), (x: Int, y: Int) => Some(AsMsg.Mark("c${x}")))))
+}
+
+pure fn scrollable(m: &AsModel) -> Node[AsMsg] {
+    onWheel(Node.Text("log=${m.log}"), (d: Int) => if d > 0 {
+        Some(AsMsg.Mark("v"))
+    } else {
+        Some(AsMsg.Mark("^"))
+    })
+}
+
+fn clicked(view: escaping pure fn(&AsModel) -> Node[AsMsg], input: Bytes, want: Int) -> (AsModel, String)! {
+    let s = script(20, 4, Array.of[Bytes](input), 1)
+    let mut opts = options[AsMsg]()
+    opts.mouse = MouseMode.Clicks
+    let app = App {
+        init: () => starting(want, Cmd.NoCmd)
+        update: asStep
+        view: view
+        subs: asSubs
+    }
+    let m = runWithOptions(s.clone(), lookFor(sty.Profile.NoColor), app, starting(want, Cmd.NoCmd), opts)?
+    Ok((m, array.join(&s.writes(), "")))
+}
+
+test "with mouse reports on, a click reaches its handler and reports are turned off at the end" {
+    let (m, w) = clicked(clickable, click(3, 1), 2)?
+    test.expectEq(m.log, "c3")?
+    test.expectEq(w.contains(escape.enableMouseClicks()), true)?
+    test.expectEq(w.contains(escape.disableMouse()), true)?
+}
+
+test "a wheel turn reaches its handler with its direction" {
+    let (m, _) = clicked(scrollable, wheel(0, 0, 1), 1)?
+    test.expectEq(m.log, "v")?
+}

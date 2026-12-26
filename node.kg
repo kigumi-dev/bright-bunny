@@ -24,6 +24,7 @@ pub type Node[M] =
     | Wrapped(s: String, opts: ansi.WrapOpts)
     | Screen(mode: ScreenMode, kid: alloc.Box[Node[M]])
     | Overlay(base: alloc.Box[Node[M]], top: alloc.Box[Node[M]], at: Placement)
+    | OnMouse(handler: pure fn(key.MouseEvent) -> M?, kid: alloc.Box[Node[M]])
 
 /// Where the view is drawn: on the alt screen, or inline below the cursor in
 /// the normal screen, which keeps the scrollback.
@@ -79,6 +80,32 @@ pub pure fn onKey[M](kid: Node[M], handler: escaping pure fn(key.Key) -> M?) -> 
 /// turned on for the terminal to send it as one event.
 pub pure fn onPaste[M](kid: Node[M], handler: escaping pure fn(String) -> M?) -> Node[M] {
     Node.OnPaste(handler, alloc.Box.new(kid))
+}
+
+/// Hands the handler mouse events over this subtree, in cells relative to its
+/// top left. The deepest handler under the pointer is asked first, and one that
+/// answers None lets the next one out try. Events arrive only when
+/// `Options.mouse` turns reports on, and only on the alt screen.
+pub pure fn onMouse[M](kid: Node[M], handler: escaping pure fn(key.MouseEvent) -> M?) -> Node[M] {
+    Node.OnMouse(handler, alloc.Box.new(kid))
+}
+
+/// A left-button press over this subtree, at the cell relative to its top left.
+pub pure fn onClick[M](kid: Node[M], handler: escaping pure fn(Int, Int) -> M?) -> Node[M] {
+    onMouse(kid, (e: key.MouseEvent) => if e.button is key.MouseButton.Left && e.action is key.MouseAction.Press {
+        handler(e.x, e.y)
+    } else {
+        None
+    })
+}
+
+/// A wheel turn over this subtree: -1 for up, 1 for down.
+pub pure fn onWheel[M](kid: Node[M], handler: escaping pure fn(Int) -> M?) -> Node[M] {
+    onMouse(kid, (e: key.MouseEvent) => match e.button {
+        key.MouseButton.WheelUp -> handler(-1)
+        key.MouseButton.WheelDown -> handler(1)
+        _ -> None
+    })
 }
 
 /// Emits msg when one of the named keys is pressed, in the spelling of
@@ -231,5 +258,6 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Wrapped(s, opts) -> Node.Wrapped(s, opts)
         Screen(mode, kid) -> Node.Screen(mode, mapKid(kid, f))
         Overlay(base, top, at) -> Node.Overlay(mapKid(base, f), mapKid(top, f), at)
+        OnMouse(h, kid) -> Node.OnMouse((e) => h(e).map(f), mapKid(kid, f))
     }
 }
