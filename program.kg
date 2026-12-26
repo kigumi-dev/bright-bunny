@@ -836,18 +836,14 @@ fn fireTimers[Model, M](app: App[Model, M], model: Model, now: i64, was: Array[T
             timers = next
             fired = true
             again = true
-            let found = subs.with(at, (s: &Sub[M]) => if s is Sub.Every(ms, tag) {
-                Some(tag)
-            } else {
-                None
-            })
-            if found is Some(Some(tag)) {
+            let found = subs.with(at, (s: &Sub[M]) => timerMsg(s, now))
+            if found is Some(Some(msg)) {
                 let Outcome {
                     model: nextModel
                     quit: nextStop
                     alarms: nextAlarms
                     effects: nextEffects
-                } = advance(app, acc, tag(), now)?
+                } = advance(app, acc, msg, now)?
                 stop = nextStop
                 acc = nextModel
                 alarms.appendAll(nextAlarms)
@@ -956,13 +952,20 @@ pure fn leftOn(timers: &Array[Timer], i: usize, now: i64) -> Int? {
 }
 
 pure fn everyMs[M](s: &Sub[M]) -> i64 {
-    if s is Sub.Every(ms, tag) {
-        if ms <= 0 {
-            return 1
-        }
-        return ms
+    let ms = match s {
+        Every(ms, tag) -> ms
+        Tick(ms, tag) -> ms
+        _ -> return 0
     }
-    0
+    math.max(1, ms)
+}
+
+pure fn timerMsg[M](s: &Sub[M], now: i64) -> M? {
+    match s {
+        Every(ms, tag) -> Some(tag())
+        Tick(ms, tag) -> Some(tag(now))
+        _ -> None
+    }
 }
 
 const pasteOpen: String = "\u{1b}[200~"

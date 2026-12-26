@@ -55,10 +55,13 @@ pub type RequestResult =
 /// Something the app wants to hear about for as long as the model says so.
 /// The runtime diffs subscriptions against the previous frame, so nothing has
 /// to be torn down by hand. An `Every` interval of 0 or less is treated as
-/// 1 ms.
+/// 1 ms. `Tick` is `Every` that also hands over when it fired, like bubbletea's
+/// `Tick`: milliseconds on the runtime's monotonic clock since the program
+/// started (the scripted clock under `Script`).
 pub type Sub[M] =
     | NoSub
     | Every(ms: i64, tag: pure fn() -> M)
+    | Tick(ms: i64, tag: pure fn(i64) -> M)
     | OnResize(tag: pure fn(Int, Int) -> M)
     | Subs(subs: Array[Sub[M]])
 
@@ -129,6 +132,7 @@ pub pure fn mapSub[A, B](s: Sub[A], f: escaping pure fn(A) -> B) -> Sub[B] {
     match s {
         NoSub -> Sub.NoSub
         Every(ms, tag) -> Sub.Every(ms, () => f(tag()))
+        Tick(ms, tag) -> Sub.Tick(ms, (at: i64) => f(tag(at)))
         OnResize(tag) -> Sub.OnResize((w: Int, h: Int) => f(tag(w, h)))
         Subs(list) -> Sub.Subs(mapSubs(list, f))
     }
@@ -139,6 +143,7 @@ pub pure fn flatten[M](s: &Sub[M]) -> Array[Sub[M]] {
     match s {
         NoSub -> Array.empty[Sub[M]]()
         Every(ms, tag) -> Array.of(Sub.Every(ms, tag))
+        Tick(ms, tag) -> Array.of(Sub.Tick(ms, tag))
         OnResize(tag) -> Array.of(Sub.OnResize(tag))
         Subs(list) -> {
             let mut out = Array.empty[Sub[M]]()

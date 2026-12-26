@@ -1,0 +1,53 @@
+import test from std/test
+import sty from github.com/kigumi-dev/exp/style
+
+type TkModel = {
+    times Array[i64]
+}
+
+type TkMsg = | At(t: i64)
+
+pure fn tkStep(m: TkModel, msg: TkMsg) -> Step[TkModel, TkMsg] {
+    match msg {
+        At(t) -> {
+            let TkModel {
+                times: was
+            } = m
+            let mut times = was
+            times.push(t)
+            let done = times.len() >= 2
+            let next = TkModel { times: times }
+            if done {
+                return Step {
+                    model: next
+                    cmd: Cmd.Quit
+                }
+            }
+            still(next)
+        }
+    }
+}
+
+pure fn tkView(m: &TkModel) -> Node[TkMsg] {
+    Node.Text("n=${m.times.len()}")
+}
+
+pure fn tkSubs(m: &TkModel) -> Sub[TkMsg] {
+    let _ = m
+    Sub.Tick(10, (t: i64) => TkMsg.At(t))
+}
+
+test "a tick hands over the time it fired, and the time moves forward" {
+    let s = script(20, 1, Array.empty[Bytes](), 5)
+    let app = App {
+        init: () => still(TkModel { times: Array.empty[i64]() })
+        update: tkStep
+        view: tkView
+        subs: tkSubs
+    }
+    let m = runWith(s.clone(), sty.Profile.NoColor, app)?
+    let first = m.times.get(0) || -1
+    let second = m.times.get(1) || -1
+    test.expectEq(first >= 10, true)?
+    test.expectEq(second - first >= 10, true)?
+}
