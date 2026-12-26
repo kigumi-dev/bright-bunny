@@ -1,0 +1,45 @@
+import test from std/test
+import keys from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+pure fn sealed(m: &AsModel) -> Node[AsMsg] {
+    inert(Node.Text("log=${m.log}") |> onKeyName("x", AsMsg.Mark("x")))
+}
+
+pure fn open(m: &AsModel) -> Node[AsMsg] {
+    Node.Text("log=${m.log}") |> onKeyName("x", AsMsg.Mark("x"))
+}
+
+pure fn forceQuit(e: &keys.Event) -> AsMsg? {
+    match e {
+        keys.Event.KeyPress(k) -> if k.name() == "ctrl+c" {
+            Some(AsMsg.Mark("!"))
+        } else {
+            None
+        }
+        _ -> None
+    }
+}
+
+fn handled(view: escaping pure fn(&AsModel) -> Node[AsMsg], inputs: Array[Bytes]) -> AsModel! {
+    let s = script(20, 1, inputs, 1)
+    let mut opts = options[AsMsg]()
+    opts.inputHandler = Some(forceQuit)
+    let app = App {
+        init: () => starting(1, Cmd.NoCmd)
+        update: asStep
+        view: view
+        subs: asSubs
+    }
+    runWithOptions(s.clone(), lookFor(sty.Profile.NoColor), app, starting(1, Cmd.NoCmd), opts)
+}
+
+test "the input handler hears a key that an inert view does not" {
+    let m = handled(sealed, Array.of[Bytes]("x".toBytes(), "\u{3}".toBytes()))?
+    test.expectEq(m.log, "!")?
+}
+
+test "keys the input handler leaves alone reach the view" {
+    let m = handled(open, Array.of[Bytes]("x".toBytes()))?
+    test.expectEq(m.log, "x")?
+}

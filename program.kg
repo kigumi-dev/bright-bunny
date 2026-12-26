@@ -37,12 +37,16 @@ pub type AmbiguousFrom =
 /// `inline`; `input` and `output` choose the devices, so a program whose stdin
 /// or stdout is redirected can still draw on `/dev/tty`; `inbox` receives
 /// messages sent from outside the program, like bubbletea's `Program.Send`.
+/// `inputHandler` sees every input event before the view's handlers, even under
+/// an overlay or an inert view, like reactea's `WithInputHandler`; an event it
+/// answers with a message goes no further.
 pub type Options[M] = {
     pub mut screen ScreenMode
     pub mut input term.InputFrom
     pub mut output term.OutputTo
     pub mut inbox sync.Receiver[M]?
     pub mut ambiguous AmbiguousFrom
+    pub mut inputHandler (pure fn(&keys.Event) -> M?)?
 }
 
 /// The alt screen, input from stdin or `/dev/tty` when stdin is redirected,
@@ -54,6 +58,7 @@ pub pure fn options[M]() -> Options[M] {
         output: term.OutputTo.StdoutOutput
         inbox: None
         ambiguous: AmbiguousFrom.FromEnv
+        inputHandler: None
     }
 }
 
@@ -238,6 +243,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
         output: _
         inbox: givenInbox
         ambiguous: _
+        inputHandler: inputHandler
     } = opts
     let mut inbox = givenInbox
     let exec = task.currentThreadExecutor()
@@ -557,11 +563,20 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             if requested || stop {
                 break
             }
-            let hit = match event {
-                keys.Event.KeyPress(k) -> dispatchKey(&hs, k)
-                keys.Event.Paste(t) -> dispatchPasted(&hs, t)
-                // No mouse mode is enabled yet, so no reports arrive.
-                keys.Event.Mouse(_) -> None
+            let first = if inputHandler is Some(h) {
+                h(&event)
+            } else {
+                None
+            }
+            let hit = if first is Some(_) {
+                first
+            } else {
+                match event {
+                    keys.Event.KeyPress(k) -> dispatchKey(&hs, k)
+                    keys.Event.Paste(t) -> dispatchPasted(&hs, t)
+                    // No mouse mode is enabled yet, so no reports arrive.
+                    keys.Event.Mouse(_) -> None
+                }
             }
             if hit is Some(msg) {
                 let Outcome {
