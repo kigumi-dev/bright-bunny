@@ -1,0 +1,132 @@
+import tui from github.com/kigumi-dev/bright-bunny
+
+/// Modals stacked over a base view, like reactea's `modal.Stack`. `S` is the
+/// app's own type for an open modal, usually a sum with one variant per kind of
+/// dialog, each holding its state and the `Request` it answers. The stack lives
+/// in the model; `view` draws it, and only the top modal takes input.
+pub type Stack[S] = {
+    entries Array[Entry[S]]
+}
+
+type Entry[S] = {
+    state S
+    at tui.Placement
+}
+
+/// An empty stack.
+pub pure fn stack[S]() -> Stack[S] {
+    Stack { entries: Array.empty[Entry[S]]() }
+}
+
+/// Opens `s` over the whole box.
+pub pure fn push[S](st: Stack[S], s: S) -> Stack[S] {
+    pushAt(st, s, tui.whole())
+}
+
+/// Opens `s` at `at`, for example `tui.centered(40, 8)`.
+pub pure fn pushAt[S](st: Stack[S], s: S, at: tui.Placement) -> Stack[S] {
+    let Stack {
+        entries: was
+    } = st
+    let mut entries = was
+    entries.push(Entry {
+        state: s
+        at: at
+    })
+    Stack { entries: entries }
+}
+
+/// Closes the top modal; an empty stack stays empty.
+pub pure fn dismiss[S](st: Stack[S]) -> Stack[S] {
+    let Stack {
+        entries: was
+    } = st
+    let mut entries = was
+    let _ = entries.pop()
+    Stack { entries: entries }
+}
+
+/// Whether any modal is open.
+pub pure fn isOpen[S](st: &Stack[S]) -> Bool {
+    st.entries.len() > 0
+}
+
+/// How many modals are open.
+pub pure fn depth[S](st: &Stack[S]) -> Int {
+    st.entries.len().toInt() || 0
+}
+
+/// What `f` makes of the top modal's state, or None when nothing is open.
+pub pure fn withTop[S, R](st: &Stack[S], f: pure fn(&S) -> R) -> R? {
+    let n = st.entries.len()
+    if n == 0 {
+        return None
+    }
+    st.entries.with(n - 1, (e: &Entry[S]) => f(&e.state))
+}
+
+/// Runs `f` on the top modal's state, which is how an app hands it a message.
+/// Nothing happens when no modal is open.
+pub pure fn stepTop[S, M](st: Stack[S], f: pure fn(S) -> tui.Step[S, M]) -> tui.Step[Stack[S], M] {
+    let Stack {
+        entries: was
+    } = st
+    let mut entries = was
+    let top = entries.pop()
+    if top is Some(e) {
+        let Entry {
+            state: state
+            at: at
+        } = e
+        let tui.Step {
+            model: next
+            cmd: cmd
+        } = f(state)
+        entries.push(Entry {
+            state: next
+            at: at
+        })
+        return tui.Step {
+            model: Stack { entries: entries }
+            cmd: cmd
+        }
+    }
+    tui.still(Stack { entries: entries })
+}
+
+/// The base view with every open modal drawn over it in order. Each overlay
+/// shuts out the input of what is under it, so only the top modal hears keys.
+pub pure fn view[S, M](base: tui.Node[M], st: &Stack[S], render: pure fn(&S) -> tui.Node[M]) -> tui.Node[M] {
+    let mut node = base
+    for e in &st.entries {
+        node = tui.overlay(node, render(&e.state), e.at)
+    }
+    node
+}
+
+/// Where a modal's answer goes, like reactea's `Request[T]`. The opener builds
+/// it with the message that should carry the answer, so two pages asking the
+/// same kind of question each get their own answer.
+pub type Request[T, M] = | Answer(onResult: pure fn(Result[T, String]) -> M)
+
+// A sum, not a record: passing a record that holds a `pure fn` to a pure fn trips E901.
+/// A request whose answer comes back as `onResult(answer)`.
+pub pure fn request[T, M](onResult: escaping pure fn(Result[T, String]) -> M) -> Request[T, M] {
+    Request.Answer(onResult)
+}
+
+/// The command that hands `value` to whoever opened the modal: reactea's
+/// `Return`, renamed because `return` is a keyword.
+pub pure fn reply[T, M](req: Request[T, M], value: T) -> tui.Cmd[M] {
+    match req {
+        Answer(onResult) -> tui.Cmd.Emit(onResult(Ok(value)))
+    }
+}
+
+/// The command that tells the opener the modal gave no answer, with the
+/// reason: reactea's `Fail`, renamed because `fail` is a keyword.
+pub pure fn refuse[T, M](req: Request[T, M], why: String) -> tui.Cmd[M] {
+    match req {
+        Answer(onResult) -> tui.Cmd.Emit(onResult(Err(why)))
+    }
+}

@@ -1,0 +1,177 @@
+import test from std/test
+import tui from github.com/kigumi-dev/bright-bunny
+import key from github.com/kigumi-dev/exp/ansi
+import sty from github.com/kigumi-dev/exp/style
+
+type Msg =
+    | Ask
+    | Yes
+    | No
+    | Base
+    | Confirmed(answer: Result[Bool, String])
+
+type Layer =
+    | Low
+    | High
+
+pure fn confirmed(answer: Result[Bool, String]) -> Msg {
+    Msg.Confirmed(answer)
+}
+
+pure fn shout(s: String) -> tui.Step[String, Msg] {
+    tui.still(s.concat("!"))
+}
+
+test "the stack opens and closes modals in order" {
+    let st = push(push(stack[String](), "a"), "b")
+    test.expectEq(depth(&st), 2)?
+    test.expectEq(withTop(&st, (s: &String) => s.clone()) || "", "b")?
+    let one = dismiss(st)
+    test.expectEq(withTop(&one, (s: &String) => s.clone()) || "", "a")?
+    let none = dismiss(dismiss(one))
+    test.expectEq(isOpen(&none), false)?
+}
+
+test "a message reaches the top modal only" {
+    let st = stepTop(push(push(stack[String](), "a"), "b"), shout).model
+    test.expectEq(withTop(&st, (s: &String) => s.clone()) || "", "b!")?
+    let under = dismiss(st)
+    test.expectEq(withTop(&under, (s: &String) => s.clone()) || "", "a")?
+}
+
+test "a reply goes to the message its opener chose" {
+    let a = request[Bool, Msg](confirmed)
+    let b = request[Bool, Msg]((r: Result[Bool, String]) => Msg.Base)
+    test.expectEq(reply(a, true) is tui.Cmd.Emit(Msg.Confirmed(Ok(true))), true)?
+    test.expectEq(reply(b, true) is tui.Cmd.Emit(Msg.Base), true)?
+    test.expectEq(refuse(a, "cancelled") is tui.Cmd.Emit(Msg.Confirmed(Err(_))), true)?
+}
+
+pure fn layerView(l: &Layer) -> tui.Node[Msg] {
+    match l {
+        Low -> tui.Node.Text("low") |> tui.onKeyName("l", Msg.No)
+        High -> tui.Node.Text("high") |> tui.onKeyName("h", Msg.Yes)
+    }
+}
+
+test "only the top modal hears keys" {
+    let base: tui.Node[Msg] = tui.Node.Text("base") |> tui.onKeyName("b", Msg.Base)
+    let st = pushAt(pushAt(stack[Layer](), Layer.Low, tui.centered(3, 1)), Layer.High, tui.centered(4, 1))
+    let n = view(base, &st, layerView)
+    test.expectEq(tui.dispatch(&n, key.plain(key.Code.Rune('h'))) is Some(Msg.Yes), true)?
+    test.expectEq(tui.dispatch(&n, key.plain(key.Code.Rune('l'))) is Some(_), false)?
+    test.expectEq(tui.dispatch(&n, key.plain(key.Code.Rune('b'))) is Some(_), false)?
+}
+
+type Dialog = | Confirm(req: Request[Bool, Msg])
+
+type Model = {
+    log String
+    dialogs Stack[Dialog]
+}
+
+pure fn answer(d: Dialog, value: Bool) -> tui.Step[Dialog, Msg] {
+    match d {
+        Confirm(req) -> tui.Step {
+            model: Dialog.Confirm(req)
+            cmd: reply(req, value)
+        }
+    }
+}
+
+pure fn yes(d: Dialog) -> tui.Step[Dialog, Msg] {
+    answer(d, true)
+}
+
+pure fn no(d: Dialog) -> tui.Step[Dialog, Msg] {
+    answer(d, false)
+}
+
+pure fn update(m: Model, msg: Msg) -> tui.Step[Model, Msg] {
+    let Model {
+        log: log
+        dialogs: dialogs
+    } = m
+    match msg {
+        Ask -> tui.still(Model {
+            log: log
+            dialogs: pushAt(dialogs, Dialog.Confirm(request(confirmed)), tui.centered(10, 1))
+        })
+        Yes -> {
+            let tui.Step {
+                model: next
+                cmd: cmd
+            } = stepTop(dialogs, yes)
+            tui.Step {
+                model: Model {
+                    log: log
+                    dialogs: next
+                }
+                cmd: cmd
+            }
+        }
+        No -> {
+            let tui.Step {
+                model: next
+                cmd: cmd
+            } = stepTop(dialogs, no)
+            tui.Step {
+                model: Model {
+                    log: log
+                    dialogs: next
+                }
+                cmd: cmd
+            }
+        }
+        Base -> tui.still(Model {
+            log: log.concat("base;")
+            dialogs: dialogs
+        })
+        Confirmed(answer) -> {
+            let said = match answer {
+                Ok(true) -> "yes;"
+                Ok(false) -> "no;"
+                Err(_) -> "none;"
+            }
+            tui.Step {
+                model: Model {
+                    log: log.concat(said)
+                    dialogs: dismiss(dialogs)
+                }
+                cmd: tui.Cmd.Quit
+            }
+        }
+    }
+}
+
+pure fn dialogView(d: &Dialog) -> tui.Node[Msg] {
+    match d {
+        Confirm(_) -> tui.Node.Text("sure? y/n") |> tui.onKeyName("y", Msg.Yes) |> tui.onKeyName("n", Msg.No)
+    }
+}
+
+pure fn page(m: &Model) -> tui.Node[Msg] {
+    let base: tui.Node[Msg] = tui.Node.Text("log=${m.log}") |> tui.onKeyName("a", Msg.Ask) |> tui.onKeyName("b", Msg.Base)
+    view(base, &m.dialogs, dialogView)
+}
+
+pure fn quiet(m: &Model) -> tui.Sub[Msg] {
+    let _ = m
+    tui.Sub.NoSub
+}
+
+test "an open modal holds the base's keys and answers its opener" {
+    let s = tui.script(20, 3, Array.of[Bytes]("a".toBytes(), "b".toBytes(), "y".toBytes()), 1)
+    let app = tui.App {
+        init: () => tui.still(Model {
+            log: ""
+            dialogs: stack[Dialog]()
+        })
+        update: update
+        view: page
+        subs: quiet
+    }
+    let m = tui.runWith(s.clone(), sty.Profile.NoColor, app)?
+    test.expectEq(m.log, "yes;")?
+    test.expectEq(isOpen(&m.dialogs), false)?
+}
