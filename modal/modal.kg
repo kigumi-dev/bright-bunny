@@ -53,7 +53,7 @@ pub pure fn isOpen[S](st: &Stack[S]) -> Bool {
 
 /// How many modals are open.
 pub pure fn depth[S](st: &Stack[S]) -> Int {
-    st.entries.len().toInt() || 0
+    st.entries.count()
 }
 
 /// What `f` makes of the top modal's state, or None when nothing is open.

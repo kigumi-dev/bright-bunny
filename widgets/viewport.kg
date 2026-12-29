@@ -94,7 +94,7 @@ pub pure fn viewportResize(v: Viewport, rows: Int) -> Viewport {
     } = v
     let _ = oldRows
     let r = viewportClampRows(rows)
-    let n = lines.len().toInt() || 0
+    let n = lines.count()
     Viewport {
         lines: lines
         top: viewportSettle(n, r, top, follow)
@@ -106,7 +106,7 @@ pub pure fn viewportResize(v: Viewport, rows: Int) -> Viewport {
 /// Replaces the lines while keeping the scroll position, or the last page
 /// while following.
 pub pure fn viewportWithLines(v: Viewport, lines: Array[String]) -> Viewport {
-    let n = lines.len().toInt() || 0
+    let n = lines.count()
     Viewport {
         lines: lines
         top: viewportSettle(n, v.rows, v.top, v.follow)
@@ -123,7 +123,7 @@ pub pure fn viewportStep(v: Viewport, msg: ViewportMsg) -> Viewport {
         rows
         follow
     } = v
-    let n = lines.len().toInt() || 0
+    let n = lines.count()
     let maxTop = viewportMaxTopOf(n, rows)
     let step = if rows > 0 {
         rows
@@ -225,7 +225,7 @@ pub pure fn viewportView(v: &Viewport, on: Bool, look: &ViewportLook) -> tui.Nod
     if rows <= 0 {
         return tui.column(Array.empty[tui.Node[ViewportMsg]]())
     }
-    let n = v.lines.len().toInt() || 0
+    let n = v.lines.count()
     let top = viewportSettle(n, rows, v.top, v.follow)
     let paint = if on {
         look.focused
@@ -242,7 +242,7 @@ pub pure fn viewportView(v: &Viewport, on: Bool, look: &ViewportLook) -> tui.Nod
                 tui.Node.Text("")
             }
         } else if idx < n {
-            let line = v.lines.get(idx.toUsize() || 0) || ""
+            let line = v.lines.get(idx.toIndex()) || ""
             tui.styled(tui.Node.Text(line.concat("")), paint)
         } else {
             tui.Node.Text("")

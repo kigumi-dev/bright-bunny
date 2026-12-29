@@ -41,7 +41,7 @@ pub type InputMsg =
 
 /// A field holding `s`, with the caret after it and no width limit.
 pub pure fn input(s: String) -> Input {
-    let n = clusters(&s).len().toInt() || 0
+    let n = clusters(&s).count()
     inputWith(s, n, 0)
 }
 
@@ -74,7 +74,7 @@ pub pure fn inputResize(i: Input, width: Int) -> Input {
 
 pure fn make(s: String, caret: Int, width: Int, off: Int) -> Input {
     let cs = clusters(&s)
-    let at = clamp(caret, cs.len().toInt() || 0)
+    let at = clamp(caret, cs.count())
     let w = if width < 0 {
         0
     } else {
@@ -127,20 +127,20 @@ pure fn cleanText(s: &String) -> String {
 /// whole when a sequence arrives one scalar at a time.
 pub pure fn inputStep(i: Input, msg: InputMsg) -> Input {
     let cs = clusters(&i.text)
-    let n = cs.len().toInt() || 0
+    let n = cs.count()
     let at = clamp(i.caret, n)
     let w = i.width
     let o = i.off
     match msg {
         Put(t) -> {
             let head = joinUpTo(&cs, at).concat(t)
-            let caret = clusters(&head).len().toInt() || 0
+            let caret = clusters(&head).count()
             make(head.concat(joinFrom(&cs, at)), caret, w, o)
         }
         Paste(t) -> {
             let clean = cleanText(&t)
             let head = joinUpTo(&cs, at).concat(clean)
-            let caret = clusters(&head).len().toInt() || 0
+            let caret = clusters(&head).count()
             make(head.concat(joinFrom(&cs, at)), caret, w, o)
         }
         Erase -> {
@@ -242,7 +242,7 @@ pure fn blankAt(cs: &Array[String], i: Int) -> Bool {
 }
 
 pure fn wordLeft(cs: &Array[String], at: Int) -> Int {
-    let n = cs.len().toInt() || 0
+    let n = cs.count()
     let mut i = clamp(at, n)
     for i > 0 && blankAt(cs, i - 1) {
         i = i - 1
@@ -254,7 +254,7 @@ pure fn wordLeft(cs: &Array[String], at: Int) -> Int {
 }
 
 pure fn wordRight(cs: &Array[String], at: Int) -> Int {
-    let n = cs.len().toInt() || 0
+    let n = cs.count()
     let mut i = clamp(at, n)
     for i < n && blankAt(cs, i) {
         i = i + 1
@@ -340,7 +340,7 @@ pure fn clusterWidth(cs: &Array[String], i: usize) -> Int {
 /// It stays at `off` while the caret is inside and moves only as far as needed
 /// when the caret leaves; one cell stays free to the right of a mid-line caret.
 pure fn place(cs: &Array[String], caret: Int, width: Int, off: Int) -> Int {
-    let n = cs.len().toInt() || 0
+    let n = cs.count()
     let at = clamp(caret, n)
     let mut total = 0
     let mut before = 0
@@ -417,13 +417,13 @@ pure fn firstAt(cs: &Array[String], off: Int) -> Int {
         }
         seen = seen + clusterWidth(cs, i)
     }
-    cs.len().toInt() || 0
+    cs.count()
 }
 
 /// The field as a view, as wide as the model says.
 pub pure fn inputView(i: &Input, on: Bool, l: &InputLook) -> tui.Node[InputMsg] {
     let cs = clusters(&i.text)
-    let n = cs.len().toInt() || 0
+    let n = cs.count()
     let off = place(&cs, clamp(i.caret, n), i.width, i.off)
     let shown = if i.text.len() == 0 && !on {
         l.placeholder.concat("")

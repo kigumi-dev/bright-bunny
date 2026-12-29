@@ -24,7 +24,7 @@ pub type ListMsg =
 /// A list over `items` with `at` clamped into range and a viewport of `rows`
 /// rows, scrolled so the selection is visible.
 pub pure fn list(items: Array[String], at: Int, rows: Int) -> List {
-    let n = items.len().toInt() || 0
+    let n = items.count()
     let r = if rows < 0 {
         0
     } else {
@@ -61,7 +61,7 @@ pub pure fn listRows(l: &List) -> Int {
 
 /// A copy of the selected item, or None for an empty list.
 pub pure fn listSelected(l: &List) -> String? {
-    if l.items.get(l.at.toUsize() || 0) is Some(s) {
+    if l.items.get(l.at.toIndex()) is Some(s) {
         return Some(s.concat(""))
     }
     None
@@ -81,7 +81,7 @@ pub pure fn listResize(l: List, rows: Int) -> List {
     } else {
         rows
     }
-    let n = items.len().toInt() || 0
+    let n = items.count()
     let at = clampAt(oldAt, n)
     List {
         items: items
@@ -143,7 +143,7 @@ pub pure fn listStep(l: List, msg: ListMsg) -> List {
         top
         rows
     } = l
-    let n = items.len().toInt() || 0
+    let n = items.count()
     let cur = clampAt(at, n)
     let last = if n == 0 {
         0
@@ -239,7 +239,7 @@ pub pure fn listView(l: &List, on: Bool, look: &ListLook) -> tui.Node[ListMsg] {
     if rows <= 0 {
         return tui.column(Array.empty[tui.Node[ListMsg]]())
     }
-    let n = l.items.len().toInt() || 0
+    let n = l.items.count()
     let at = clampAt(l.at, n)
     let top = follow(n, at, l.top, rows)
     let pad = " ".repeat(fit.textWidth(&look.marker).toUsize() || 0)
@@ -253,7 +253,7 @@ pub pure fn listView(l: &List, on: Bool, look: &ListLook) -> tui.Node[ListMsg] {
                 tui.Node.Text("")
             }
         } else if idx < n {
-            let item = l.items.get(idx.toUsize() || 0) || ""
+            let item = l.items.get(idx.toIndex()) || ""
             if idx == at {
                 let style = if on {
                     look.selected

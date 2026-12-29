@@ -37,7 +37,7 @@ pure fn update(m: Model, msg: Msg) -> tui.Step[Model, Msg] {
             ticks: m.ticks
         })
         Pasted(t) -> tui.still(Model {
-            count: (t.len().toInt() || 0)
+            count: (t.count())
             ticks: m.ticks
         })
         Tick -> tui.still(Model {

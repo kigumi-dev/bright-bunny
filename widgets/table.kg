@@ -34,7 +34,7 @@ pub type TableMsg =
 /// `height` rows, one of which is the fixed header.
 pub pure fn table(columns: Array[Column], rows: Array[Array[String]], at: Int, height: Int) -> Table {
     let h = tableClampHeight(height)
-    let n = rows.len().toInt() || 0
+    let n = rows.count()
     let at2 = tableClampAt(at, n)
     Table {
         columns: columns
@@ -139,7 +139,7 @@ pub pure fn tableResize(t: Table, height: Int) -> Table {
     } = t
     let _ = oldHeight
     let h = tableClampHeight(height)
-    let n = rows.len().toInt() || 0
+    let n = rows.count()
     let at2 = tableClampAt(at, n)
     Table {
         columns: columns
@@ -162,7 +162,7 @@ pub pure fn tableSetRows(t: Table, rows: Array[Array[String]], at: Int) -> Table
     } = t
     let _ = oldRows
     let _ = oldAt
-    let n = rows.len().toInt() || 0
+    let n = rows.count()
     let at2 = tableClampAt(at, n)
     Table {
         columns: columns
@@ -182,7 +182,7 @@ pub pure fn tableStep(t: Table, msg: TableMsg) -> Table {
         top
         height
     } = t
-    let rowsLen = rows.len().toInt() || 0
+    let rowsLen = rows.count()
     let cur = tableClampAt(at, rowsLen)
     let last = if rowsLen == 0 {
         0
@@ -355,7 +355,7 @@ pub pure fn tableView(t: &Table, on: Bool, look: &TableLook) -> tui.Node[TableMs
     kids.push(tui.fixed(header, 1))
     let body = tableBodyRows(t.height)
     if body > 0 {
-        let n = t.rows.len().toInt() || 0
+        let n = t.rows.count()
         let at = tableClampAt(t.at, n)
         let top = tableFollow(n, at, t.top, body)
         for i in 0..body {
@@ -367,7 +367,7 @@ pub pure fn tableView(t: &Table, on: Bool, look: &TableLook) -> tui.Node[TableMs
                     tui.Node.Text("")
                 }
             } else if idx < n {
-                let built: tui.Node[TableMsg] = t.rows.with(idx.toUsize() || 0, (row: &Array[String]) => tableRowNode(row, &t.columns, &widths)) || tui.Node.Text("")
+                let built: tui.Node[TableMsg] = t.rows.with(idx.toIndex(), (row: &Array[String]) => tableRowNode(row, &t.columns, &widths)) || tui.Node.Text("")
                 if idx == at {
                     let style = if on {
                         look.selected

@@ -56,7 +56,7 @@ pure fn drawOverlay[M](base: &alloc.Box[Node[M]], top: &alloc.Box[Node[M]], r: A
         let line = under.get(i) || ""
         let row = i.toInt() || 0
         if row >= r.y && row < r.y + r.height {
-            let piece = over.get((row - r.y).toUsize() || 0) || ""
+            let piece = over.get((row - r.y).toIndex()) || ""
             let bits = splitLine(&line, &lk.width)
             out.push(cellsOf(&bits, 0, r.x).concat(piece).concat(sgrReset).concat(cellsOf(&bits, r.x + r.width, cols)))
         } else {

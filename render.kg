@@ -719,7 +719,7 @@ pure fn drawRow[M](kids: &Array[Node[M]], cols: Int, rows: Int, lk: Look) -> Arr
             c = c + 1
         }
         if gap > 0 {
-            line = line.concat(" ".repeat(gap.toUsize() || 0))
+            line = line.concat(" ".repeat(gap.truncate[usize]()))
         }
         out.push(line)
         r = r + 1

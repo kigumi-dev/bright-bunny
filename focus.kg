@@ -99,7 +99,7 @@ pure fn ringAt(ring: &Array[Bool]) -> Int? {
 }
 
 pure fn ringStep(ring: &Array[Bool], delta: Int) -> Int {
-    let count = ring.len().toInt() || 0
+    let count = ring.count()
     if count <= 0 {
         return 0
     }
@@ -116,13 +116,13 @@ pure fn ringStep(ring: &Array[Bool], delta: Int) -> Int {
 /// How many stops the view offers. The count comes from the view, so adding a
 /// field to the form cannot leave the ring one short.
 pub pure fn focusCount[M](n: &Node[M]) -> Int {
-    stops(n).len().toInt() || 0
+    stops(n).count()
 }
 
 /// `focusCount` for a view containing `sized` nodes, laid out in `cols` x
 /// `rows` cells.
 pub pure fn focusCountSized[M](n: &Node[M], cols: Int, rows: Int) -> Int {
-    stopsAt(n, cols, rows).len().toInt() || 0
+    stopsAt(n, cols, rows).count()
 }
 
 /// Which stop holds focus, in view order, or None when no stop in the view is
