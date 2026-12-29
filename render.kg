@@ -50,6 +50,7 @@ pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
         Row(kids) -> drawRow(kids, cols, rows, lk)
         Fixed(cells, kid) -> drawOnly(kid, cols, rows, lk)
         Grow(weight, kid) -> drawOnly(kid, cols, rows, lk)
+        Spacer(cells) -> blankLines(cols, rows)
         Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, lk), cols, rows), st, lk.profile)
         Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, lk)
         OnKey(h, kid) -> drawOnly(kid, cols, rows, lk)
@@ -402,6 +403,16 @@ pure fn box(lines: Array[String], cols: Int, rows: Int) -> Array[String] {
     out
 }
 
+pure fn blankLines(cols: Int, rows: Int) -> Array[String] {
+    let mut out = Array.empty[String]()
+    let want = rows.toUsize() || 0
+    for i in 0..want {
+        let _ = i
+        out.push(" ".repeat(cols.toUsize() || 0))
+    }
+    out
+}
+
 type Axis =
     | Vertical
     | Horizontal
@@ -526,6 +537,7 @@ pure fn sizing[M](n: &Node[M]) -> Sizing {
     match n {
         Fixed(cells, kid) -> Sizing.FixedAt(cells)
         Grow(weight, kid) -> Sizing.Weighted(weight)
+        Spacer(cells) -> Sizing.FixedAt(cells)
         Styled(st, kid) -> through(kid)
         OnKey(h, kid) -> through(kid)
         OnMouse(h, kid) -> through(kid)
@@ -589,6 +601,7 @@ pure fn outerSize[M](n: &Node[M], axis: Axis, cross: Int, lk: Look) -> Int {
         }
         Fixed(cells, kid) -> math.max(0, cells)
         Grow(weight, kid) -> 0
+        Spacer(cells) -> math.max(0, cells)
         Styled(st, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnKey(h, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnMouse(h, kid) -> outerSizeKid(kid, axis, cross, lk)
@@ -757,6 +770,7 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -
         Row(kids) -> spotRow(kids, x, y, cols, rows, lk)
         Fixed(cells, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Grow(weight, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        Spacer(_) -> None
         Styled(st, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Bordered(b, edge, kid) -> {
             let slot = inner(cols, rows)

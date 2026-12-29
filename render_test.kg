@@ -325,3 +325,26 @@ test "zero and negative grow weights take no share" {
     let lines = render(&n, 4, 1, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "c   ")?
 }
+
+test "spacer leaves a fixed gap in a row" {
+    let n: Node[M] = row(Array.of[Node[M]](Node.Text("a"), spacer(3), Node.Text("b")))
+    let lines = render(&n, 5, 1, sty.Profile.NoColor)
+    shape(&lines, 5, 1)?
+    test.expectEq(lines.get(0) || "", "a   b")?
+}
+
+test "spacer leaves fixed rows in a column" {
+    let n: Node[M] = column(Array.of[Node[M]](Node.Text("top"), spacer(2), Node.Text("end")))
+    let out = render(&n, 3, 4, sty.Profile.NoColor)
+    shape(&out, 3, 4)?
+    test.expectEq(out.get(0) || "", "top")?
+    test.expectEq(out.get(1) || "", "   ")?
+    test.expectEq(out.get(2) || "", "   ")?
+    test.expectEq(out.get(3) || "", "end")?
+}
+
+test "zero and negative spacers take no room" {
+    let n: Node[M] = row(Array.of[Node[M]](Node.Text("a"), spacer(0), spacer(-2), Node.Text("b")))
+    let lines = render(&n, 4, 1, sty.Profile.NoColor)
+    test.expectEq(lines.get(0) || "", "ab  ")?
+}

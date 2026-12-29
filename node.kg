@@ -12,6 +12,7 @@ pub type Node[M] =
     | Row(kids: Array[Node[M]])
     | Fixed(cells: Int, kid: alloc.Box[Node[M]])
     | Grow(weight: Int, kid: alloc.Box[Node[M]])
+    | Spacer(cells: Int)
     | Styled(style: sty.Style, kid: alloc.Box[Node[M]])
     | Bordered(border: sty.Border, edge: sty.Style, kid: alloc.Box[Node[M]])
     | OnKey(handler: pure fn(key.Key) -> M?, kid: alloc.Box[Node[M]])
@@ -63,6 +64,12 @@ pub pure fn grow[M](kid: Node[M], weight: Int) -> Node[M] {
 /// fixed and auto children left over, in proportion to `weight`.
 pub pure fn flex[M](kid: Node[M], weight: Int) -> Node[M] {
     grow(kid, weight)
+}
+
+/// A fixed gap of `cells` along the parent's axis. Zero or fewer cells takes
+/// no room.
+pub pure fn spacer[M](cells: Int) -> Node[M] {
+    Node.Spacer(cells)
 }
 
 /// Draws the subtree with the style applied to every cell it covers. Each line
@@ -253,6 +260,7 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Row(kids) -> Node.Row(mapKids(kids, f))
         Fixed(cells, kid) -> Node.Fixed(cells, mapKid(kid, f))
         Grow(weight, kid) -> Node.Grow(weight, mapKid(kid, f))
+        Spacer(cells) -> Node.Spacer(cells)
         Styled(st, kid) -> Node.Styled(st, mapKid(kid, f))
         Bordered(b, edge, kid) -> Node.Bordered(b, edge, mapKid(kid, f))
         OnKey(h, kid) -> Node.OnKey((e) => h(e).map(f), mapKid(kid, f))
