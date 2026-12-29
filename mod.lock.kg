@@ -1,7 +1,7 @@
 ModuleLock {
     format: "2"
     resolver: "ordered-v1"
-    inputs: "sha256-0bajMq2k0nadGouCTXxYDq6/MqNXQ1hV0y9qSGUq2Ak="
+    inputs: "sha256-VMpORyAxbaMUncZcKlzZnI77dftdoSJcS8CiyrZqYA0="
 }
 
 Source {
@@ -26,26 +26,6 @@ Source {
 }
 
 Resolution {
-    id: "0045077b4f9289b82ca525cf9f76000c7a332b726c90725dcf4e61d6574a26d7"
-    source: "0ced41e258652122f6ec1c5fcc23a715198294dd929091c612ec031eb8d7684f"
-    requested: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    version: "v0.0.0-20261224072325-b03fc705f3e2"
-    commit: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    time: "2026-12-24T07:23:25Z"
-    manifest: "sha256-Bh/iJE6mzm057yQprV3mPiMgq2q4sAbvyc8a4924bjw="
-}
-
-Resolution {
-    id: "02449f90d990b8e3dce0dccffac658d9c9638715456d6bffa5c7019ba9a8cc2f"
-    source: "715ba6c2d52664c909e6b5eff3b092bf34dc95b122c304f47309eeb7cbd3d31a"
-    requested: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    version: "v0.0.0-20261224072325-b03fc705f3e2"
-    commit: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    time: "2026-12-24T07:23:25Z"
-    manifest: "sha256-vnDOi6tS/7FoVMmXUArnSei810Xc7LskpW03Tk3nDfk="
-}
-
-Resolution {
     id: "4a7a5f3a113dbad5f7d66ef8fd112247591348d57b09f169c726807c04c834be"
     source: "0ced41e258652122f6ec1c5fcc23a715198294dd929091c612ec031eb8d7684f"
     requested: "sha1-BdVqmYkHiZn9Yiyj0NH+pHUAsyc="
@@ -56,41 +36,61 @@ Resolution {
 }
 
 Resolution {
-    id: "aee1bc1ff8a7cc924818d350f200a2007dbbb764e6febc62bf5d112ff9528152"
+    id: "5dc51b412e7db49d864d4cda3ad39d109465fce46c7d3f29ada0c9960fed8ccc"
+    source: "0ced41e258652122f6ec1c5fcc23a715198294dd929091c612ec031eb8d7684f"
+    requested: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    version: "v0.0.0-20261226083320-3853a112e8e1"
+    commit: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    time: "2026-12-26T08:33:20Z"
+    manifest: "sha256-Bh/iJE6mzm057yQprV3mPiMgq2q4sAbvyc8a4924bjw="
+}
+
+Resolution {
+    id: "a72c094cb4b5f032ec8a70b83558c20ec5e3886d2b1f1ac1cc36eaccbcc8cf98"
+    source: "715ba6c2d52664c909e6b5eff3b092bf34dc95b122c304f47309eeb7cbd3d31a"
+    requested: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    version: "v0.0.0-20261226083320-3853a112e8e1"
+    commit: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    time: "2026-12-26T08:33:20Z"
+    manifest: "sha256-vnDOi6tS/7FoVMmXUArnSei810Xc7LskpW03Tk3nDfk="
+}
+
+Resolution {
+    id: "a80ea3536b2ac1c1c51b47a70a561d9336acf32e8a0af026cd83d866faab9eb1"
     source: "c428d70a393920fb23fb9762e16c1a72308057e4bbace8fce01ccef2adea8d2d"
-    requested: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    version: "v0.0.0-20261224072325-b03fc705f3e2"
-    commit: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    time: "2026-12-24T07:23:25Z"
+    requested: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    version: "v0.0.0-20261226083320-3853a112e8e1"
+    commit: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    time: "2026-12-26T08:33:20Z"
     manifest: "sha256-swcoCmRB7QZCJrlNbSA71Fsmobtr8pM2dKU3VTc3CqY="
 }
 
 Lock {
     name: "github.com/kigumi-dev/exp/ansi"
     source: "0ced41e258652122f6ec1c5fcc23a715198294dd929091c612ec031eb8d7684f"
-    resolution: "0045077b4f9289b82ca525cf9f76000c7a332b726c90725dcf4e61d6574a26d7"
-    version: "v0.0.0-20261224072325-b03fc705f3e2"
-    commit: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    hash: "sha256-0K+zjerX3P+8gDMj7W16HXuM6okyt7R8IeUdNvFxKpg="
+    resolution: "5dc51b412e7db49d864d4cda3ad39d109465fce46c7d3f29ada0c9960fed8ccc"
+    version: "v0.0.0-20261226083320-3853a112e8e1"
+    commit: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    hash: "sha256-6Uj1O0l8cmrwLCxH/PJJs0GyZeDUMHS2pXe5qXEYM7M="
     url: "https://github.com/kigumi-dev/exp"
 }
 
 Lock {
     name: "github.com/kigumi-dev/exp/style"
     source: "c428d70a393920fb23fb9762e16c1a72308057e4bbace8fce01ccef2adea8d2d"
-    resolution: "aee1bc1ff8a7cc924818d350f200a2007dbbb764e6febc62bf5d112ff9528152"
-    version: "v0.0.0-20261224072325-b03fc705f3e2"
-    commit: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    hash: "sha256-8+5nXSW1DLp1jJEoam89QXd7pc7sta+Ay0Xnv80HE88="
+    resolution: "a80ea3536b2ac1c1c51b47a70a561d9336acf32e8a0af026cd83d866faab9eb1"
+    version: "v0.0.0-20261226083320-3853a112e8e1"
+    commit: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    hash: "sha256-g5YL+Tn3jk00V1EQyL6qScmVBKRi9mnUuwZdO1m6aT4="
     url: "https://github.com/kigumi-dev/exp"
 }
 
 Lock {
     name: "github.com/kigumi-dev/exp/term"
     source: "715ba6c2d52664c909e6b5eff3b092bf34dc95b122c304f47309eeb7cbd3d31a"
-    resolution: "02449f90d990b8e3dce0dccffac658d9c9638715456d6bffa5c7019ba9a8cc2f"
-    version: "v0.0.0-20261224072325-b03fc705f3e2"
-    commit: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
-    hash: "sha256-1pxTeMmXx7yL7v/FsgGueZVzaDTnMTx/JNWlH7Jm4/M="
+    resolution: "a72c094cb4b5f032ec8a70b83558c20ec5e3886d2b1f1ac1cc36eaccbcc8cf98"
+    version: "v0.0.0-20261226083320-3853a112e8e1"
+    commit: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
+    hash: "sha256-5iBPhdN9qnbvm2+cjXPU363qHGT8a9+eq3nqF9jDKwc="
     url: "https://github.com/kigumi-dev/exp"
 }

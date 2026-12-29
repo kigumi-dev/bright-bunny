@@ -7,15 +7,15 @@ Toolchain {
 
 Require {
     name: "github.com/kigumi-dev/exp/ansi"
-    version: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
+    version: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
 }
 
 Require {
     name: "github.com/kigumi-dev/exp/style"
-    version: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
+    version: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
 }
 
 Require {
     name: "github.com/kigumi-dev/exp/term"
-    version: "sha1-sD/HBfPiaZxrQS2YSKM/lI94+0E="
+    version: "sha1-OFOhEujhvfebjK480OQ+EW0f770="
 }
