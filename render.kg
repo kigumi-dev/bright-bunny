@@ -50,7 +50,7 @@ pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
         Row(kids) -> drawRow(kids, cols, rows, lk)
         Fixed(cells, kid) -> drawOnly(kid, cols, rows, lk)
         Grow(weight, kid) -> drawOnly(kid, cols, rows, lk)
-        Spacer(cells) -> blankLines(cols, rows)
+        Spacer(cells) -> box(Array.empty[String](), cols, rows)
         Bounds(_, _, kid) -> drawOnly(kid, cols, rows, lk)
         Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, lk), cols, rows), st, lk.profile)
         Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, lk)
@@ -400,16 +400,6 @@ pure fn box(lines: Array[String], cols: Int, rows: Int) -> Array[String] {
         } else {
             out.push(" ".repeat(cols.toUsize() || 0))
         }
-    }
-    out
-}
-
-pure fn blankLines(cols: Int, rows: Int) -> Array[String] {
-    let mut out = Array.empty[String]()
-    let want = rows.toUsize() || 0
-    for i in 0..want {
-        let _ = i
-        out.push(" ".repeat(cols.toUsize() || 0))
     }
     out
 }
