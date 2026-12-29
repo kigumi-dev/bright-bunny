@@ -35,7 +35,7 @@ pub pure fn renderLook[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[
 }
 
 /// How many rows the view's content takes at this width when nothing
-/// stretches it: the height an inline view is drawn at. `Flex` and `Sized`
+/// stretches it: the height an inline view is drawn at. `Grow` and `Sized`
 /// add nothing, so an inline view sizes them with `fixed`.
 pub pure fn contentRows[M](n: &Node[M], cols: Int, lk: Look) -> Int {
     outerSize(n, Axis.Vertical, cols, lk)
@@ -49,7 +49,7 @@ pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
         Column(kids) -> drawColumn(kids, cols, rows, lk)
         Row(kids) -> drawRow(kids, cols, rows, lk)
         Fixed(cells, kid) -> drawOnly(kid, cols, rows, lk)
-        Flex(weight, kid) -> drawOnly(kid, cols, rows, lk)
+        Grow(weight, kid) -> drawOnly(kid, cols, rows, lk)
         Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, lk), cols, rows), st, lk.profile)
         Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, lk)
         OnKey(h, kid) -> drawOnly(kid, cols, rows, lk)
@@ -407,7 +407,7 @@ type Axis =
     | Horizontal
 
 /// How much of the main axis each child gets. Auto children take their
-/// content size; only explicit `Flex` children grow into the remainder.
+/// content size; only explicit `Grow` children grow into the remainder.
 pure fn shares[M](kids: &Array[Node[M]], total: Int) -> Array[Int] {
     sharesAlong(kids, total, Axis.Vertical, 0, lookFor(sty.Profile.NoColor))
 }
@@ -525,7 +525,7 @@ type Sizing =
 pure fn sizing[M](n: &Node[M]) -> Sizing {
     match n {
         Fixed(cells, kid) -> Sizing.FixedAt(cells)
-        Flex(weight, kid) -> Sizing.Weighted(weight)
+        Grow(weight, kid) -> Sizing.Weighted(weight)
         Styled(st, kid) -> through(kid)
         OnKey(h, kid) -> through(kid)
         OnMouse(h, kid) -> through(kid)
@@ -588,7 +588,7 @@ pure fn outerSize[M](n: &Node[M], axis: Axis, cross: Int, lk: Look) -> Int {
             sumSize(kids, axis, cross, lk)
         }
         Fixed(cells, kid) -> math.max(0, cells)
-        Flex(weight, kid) -> 0
+        Grow(weight, kid) -> 0
         Styled(st, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnKey(h, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnMouse(h, kid) -> outerSizeKid(kid, axis, cross, lk)
@@ -756,7 +756,7 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -
         Column(kids) -> spotColumn(kids, x, y, cols, rows, lk)
         Row(kids) -> spotRow(kids, x, y, cols, rows, lk)
         Fixed(cells, kid) -> spotOnly(kid, x, y, cols, rows, lk)
-        Flex(weight, kid) -> spotOnly(kid, x, y, cols, rows, lk)
+        Grow(weight, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Styled(st, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Bordered(b, edge, kid) -> {
             let slot = inner(cols, rows)

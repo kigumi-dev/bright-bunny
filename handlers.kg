@@ -219,7 +219,7 @@ pure fn collect[M](n: &Node[M], cols: Int, rows: Int, reserved: Array[String], f
         Column(kids) -> collectAlong(kids, cols, rows, reserved, focused, true, lk)
         Row(kids) -> collectAlong(kids, cols, rows, reserved, focused, false, lk)
         Fixed(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
-        Flex(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
+        Grow(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Styled(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Cursor(_, _, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)
         Screen(_, kid) -> collectKid(kid, cols, rows, reserved, focused, lk)

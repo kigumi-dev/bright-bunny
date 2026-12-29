@@ -298,3 +298,30 @@ test "a border of ambiguous glyphs falls back to ASCII under a wide look" {
     test.expectEq(lines.get(0) || "", "+-+")?
     test.expectEq(lines.get(1) || "", "|x|")?
 }
+
+test "grow weights share the remainder proportionally" {
+    let rowNode: Node[M] = row(Array.of[Node[M]](grow(Node.Text("a"), 1), grow(Node.Text("b"), 2), grow(Node.Text("c"), 1)))
+    let lines = render(&rowNode, 8, 1, sty.Profile.NoColor)
+    shape(&lines, 8, 1)?
+    test.expectEq(lines.get(0) || "", "a b   c ")?
+    let columnNode: Node[M] = column(Array.of[Node[M]](grow(Node.Text("a"), 1), grow(Node.Text("b"), 2), grow(Node.Text("c"), 1)))
+    let rows = render(&columnNode, 1, 8, sty.Profile.NoColor)
+    shape(&rows, 1, 8)?
+    test.expectEq(rows.get(0) || "", "a")?
+    test.expectEq(rows.get(2) || "", "b")?
+    test.expectEq(rows.get(6) || "", "c")?
+}
+
+test "flex is a deprecated alias for grow" {
+    let byFlex: Node[M] = row(Array.of[Node[M]](flex(Node.Text("x"), 1)))
+    let byGrow: Node[M] = row(Array.of[Node[M]](grow(Node.Text("x"), 1)))
+    test.expectEq(render(&byFlex, 6, 1, sty.Profile.NoColor).get(0) || "", render(&byGrow, 6, 1, sty.Profile.NoColor).get(0) || "")?
+}
+
+test "zero and negative grow weights take no share" {
+    let kids = Array.of[Node[M]](grow(Node.Text("a"), 0), grow(Node.Text("b"), -2), grow(Node.Text("c"), 1))
+    test.expectEq(shares(&kids, 4), Array.of(0, 0, 4))?
+    let n: Node[M] = row(Array.of[Node[M]](grow(Node.Text("a"), 0), grow(Node.Text("b"), -2), grow(Node.Text("c"), 1)))
+    let lines = render(&n, 4, 1, sty.Profile.NoColor)
+    test.expectEq(lines.get(0) || "", "c   ")?
+}

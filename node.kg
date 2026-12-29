@@ -11,7 +11,7 @@ pub type Node[M] =
     | Column(kids: Array[Node[M]])
     | Row(kids: Array[Node[M]])
     | Fixed(cells: Int, kid: alloc.Box[Node[M]])
-    | Flex(weight: Int, kid: alloc.Box[Node[M]])
+    | Grow(weight: Int, kid: alloc.Box[Node[M]])
     | Styled(style: sty.Style, kid: alloc.Box[Node[M]])
     | Bordered(border: sty.Border, edge: sty.Style, kid: alloc.Box[Node[M]])
     | OnKey(handler: pure fn(key.Key) -> M?, kid: alloc.Box[Node[M]])
@@ -53,9 +53,16 @@ pub pure fn fixed[M](kid: Node[M], cells: Int) -> Node[M] {
     Node.Fixed(cells, alloc.Box.new(kid))
 }
 
-/// Gives the child a share of whatever the fixed children left over.
+/// Gives the child a share of whatever the fixed and auto children left over,
+/// in proportion to `weight`. A weight of zero or less takes no space.
+pub pure fn grow[M](kid: Node[M], weight: Int) -> Node[M] {
+    Node.Grow(weight, alloc.Box.new(kid))
+}
+
+/// Deprecated: use `grow` instead. Gives the child a share of whatever the
+/// fixed and auto children left over, in proportion to `weight`.
 pub pure fn flex[M](kid: Node[M], weight: Int) -> Node[M] {
-    Node.Flex(weight, alloc.Box.new(kid))
+    grow(kid, weight)
 }
 
 /// Draws the subtree with the style applied to every cell it covers. Each line
@@ -144,7 +151,7 @@ pub pure fn reserve[M](kid: Node[M], names: Array[String]) -> Node[M] {
 /// Builds the subtree when the layout knows the box it was given. The callback
 /// can capture only Copy values; move-only values such as `Array` cannot be
 /// captured (`E413`). A `Sized` child fills the space left by fixed and auto
-/// siblings, like `flex(..., 1)`; wrap it in `fixed` or `flex` to override
+/// siblings, like `grow(..., 1)`; wrap it in `fixed` or `grow` to override
 /// that.
 pub pure fn sized[M](build: escaping pure fn(Int, Int) -> Node[M]) -> Node[M] {
     Node.Sized(build)
@@ -245,7 +252,7 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Column(kids) -> Node.Column(mapKids(kids, f))
         Row(kids) -> Node.Row(mapKids(kids, f))
         Fixed(cells, kid) -> Node.Fixed(cells, mapKid(kid, f))
-        Flex(weight, kid) -> Node.Flex(weight, mapKid(kid, f))
+        Grow(weight, kid) -> Node.Grow(weight, mapKid(kid, f))
         Styled(st, kid) -> Node.Styled(st, mapKid(kid, f))
         Bordered(b, edge, kid) -> Node.Bordered(b, edge, mapKid(kid, f))
         OnKey(h, kid) -> Node.OnKey((e) => h(e).map(f), mapKid(kid, f))

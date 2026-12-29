@@ -30,7 +30,7 @@ pure fn stopsAt[M](n: &Node[M], cols: Int, rows: Int) -> Array[Bool] {
         Column(kids) -> stopsKids(kids, cols, rows, true)
         Row(kids) -> stopsKids(kids, cols, rows, false)
         Fixed(cells, kid) -> stopsKid(kid, cols, rows)
-        Flex(weight, kid) -> stopsKid(kid, cols, rows)
+        Grow(weight, kid) -> stopsKid(kid, cols, rows)
         Styled(st, kid) -> stopsKid(kid, cols, rows)
         Bordered(b, edge, kid) -> {
             let slot = inner(cols, rows)
