@@ -17,6 +17,7 @@ pure fn mouseHit[M](n: &Node[M], ev: key.MouseEvent, x: Int, y: Int, cols: Int, 
         Fixed(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
         Grow(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
         Spacer(_) -> None
+        Bounds(_, _, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
         Styled(_, kid) -> mouseOnly(kid, ev, x, y, cols, rows, lk)
         Bordered(_, _, kid) -> {
             let slot = inner(cols, rows)

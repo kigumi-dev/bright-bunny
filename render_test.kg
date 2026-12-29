@@ -348,3 +348,35 @@ test "zero and negative spacers take no room" {
     let lines = render(&n, 4, 1, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "ab  ")?
 }
+
+test "bounds lift a grow share to its minimum and redistribute" {
+    let kids = Array.of[Node[M]](bounds(grow(Node.Text("x"), 1), 5, 100), grow(Node.Text("y"), 1), grow(Node.Text("z"), 1))
+    test.expectEq(shares(&kids, 10), Array.of(5, 3, 2))?
+    let n: Node[M] = row(Array.of[Node[M]](bounds(grow(Node.Text("x"), 1), 5, 100), grow(Node.Text("y"), 1), grow(Node.Text("z"), 1)))
+    let lines = render(&n, 10, 1, sty.Profile.NoColor)
+    shape(&lines, 10, 1)?
+    test.expectEq(lines.get(0) || "", "x    y  z ")?
+}
+
+test "bounds cap a grow share at its maximum and redistribute" {
+    let kids = Array.of[Node[M]](bounds(grow(Node.Text("x"), 1), 0, 2), grow(Node.Text("y"), 1), grow(Node.Text("z"), 1))
+    test.expectEq(shares(&kids, 10), Array.of(2, 4, 4))?
+    let n: Node[M] = row(Array.of[Node[M]](bounds(grow(Node.Text("x"), 1), 0, 2), grow(Node.Text("y"), 1), grow(Node.Text("z"), 1)))
+    let lines = render(&n, 10, 1, sty.Profile.NoColor)
+    shape(&lines, 10, 1)?
+    test.expectEq(lines.get(0) || "", "x y   z   ")?
+}
+
+test "bounds apply in columns too" {
+    let n: Node[M] = column(Array.of[Node[M]](bounds(grow(Node.Text("x"), 1), 0, 2), grow(Node.Text("y"), 1), grow(Node.Text("z"), 1)))
+    let rows = render(&n, 1, 10, sty.Profile.NoColor)
+    shape(&rows, 1, 10)?
+    test.expectEq(rows.get(0) || "", "x")?
+    test.expectEq(rows.get(2) || "", "y")?
+    test.expectEq(rows.get(6) || "", "z")?
+}
+
+test "bounds work inside or outside grow" {
+    let kids = Array.of[Node[M]](grow(bounds(Node.Text("x"), 2, 2), 1), grow(Node.Text("y"), 1))
+    test.expectEq(shares(&kids, 8), Array.of(2, 6))?
+}

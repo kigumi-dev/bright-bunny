@@ -51,6 +51,7 @@ pure fn draw[M](n: &Node[M], cols: Int, rows: Int, lk: Look) -> Array[String] {
         Fixed(cells, kid) -> drawOnly(kid, cols, rows, lk)
         Grow(weight, kid) -> drawOnly(kid, cols, rows, lk)
         Spacer(cells) -> blankLines(cols, rows)
+        Bounds(_, _, kid) -> drawOnly(kid, cols, rows, lk)
         Styled(st, kid) -> paintAll(box(drawOnly(kid, cols, rows, lk), cols, rows), st, lk.profile)
         Bordered(b, edge, kid) -> drawBorder(b, edge, kid, cols, rows, lk)
         OnKey(h, kid) -> drawOnly(kid, cols, rows, lk)
@@ -449,53 +450,164 @@ pure fn sharesAlong[M](kids: &Array[Node[M]], total: Int, axis: Axis, cross: Int
                 *x = got
             })
             left = left - got
+        } else if sizingAt(kids, i) is Bounded(lo, hi) {
+            let raw = math.max(0, outerSizeAt(kids, i, axis, cross, lk))
+            let want = math.min(math.max(raw, lo), hi)
+            let got = math.min(want, left)
+            let _ = out.withMut(i, (x: &mut Int) => {
+                *x = got
+            })
+            left = left - got
         }
     }
     if left <= 0 {
         return out
     }
-    let mut weightSum: i128 = 0
+    allocateWeighted(kids, n, out, left)
+}
+
+pure fn allocateWeighted[M](kids: &Array[Node[M]], n: usize, out: Array[Int], left: Int) -> Array[Int] {
+    let mut result = out
+    let mut frozen = Array.empty[Bool]()
     for i in 0..n {
-        let w = weightAt(kids, i)
-        if w > 0 {
-            weightSum = weightSum + w.toI128()
+        frozen.push(false)
+    }
+    let mut pool: i128 = left.toI128()
+    let mut done = false
+    for !done {
+        let mut weightSum: i128 = 0
+        let mut active: Int = 0
+        for i in 0..n {
+            if !(frozenAt(&frozen, i)) && weightAt(kids, i) > 0 {
+                weightSum = weightSum + weightAt(kids, i).toI128()
+                active = active + 1
+            }
         }
-    }
-    if weightSum <= 0 {
-        return out
-    }
-    let spare = left.toI128()
-    let mut extra: i128 = spare
-    let mut rest = Array.empty[i128]()
-    for i in 0..n {
-        let w = weightAt(kids, i)
-        if w <= 0 {
-            rest.push(-1)
+        if active == 0 {
+            done = true
+        } else if pool <= 0 {
+            for i in 0..n {
+                if !(frozenAt(&frozen, i)) && weightAt(kids, i) > 0 {
+                    let _ = result.withMut(i, (x: &mut Int) => {
+                        *x = 0
+                    })
+                }
+            }
+            done = true
+        } else if weightSum <= 0 {
+            done = true
         } else {
-            let exact = spare * w.toI128()
-            let got = exact / weightSum
-            let gotInt = got.toInt() || 0
-            let _ = out.withMut(i, (x: &mut Int) => {
-                *x = gotInt
-            })
-            extra = extra - got
-            rest.push(exact % weightSum)
+            let mut extra: i128 = pool
+            let mut rest = Array.empty[i128]()
+            for i in 0..n {
+                let w = if frozenAt(&frozen, i) {
+                    0
+                } else {
+                    weightAt(kids, i)
+                }
+                if w <= 0 {
+                    rest.push(-1)
+                } else {
+                    let exact = pool * w.toI128()
+                    let got = exact / weightSum
+                    let gotInt = got.toInt() || 0
+                    let _ = result.withMut(i, (x: &mut Int) => {
+                        *x = gotInt
+                    })
+                    extra = extra - got
+                    rest.push(exact % weightSum)
+                }
+            }
+            let count = extra.toInt() || 0
+            let mut n2: i64 = 0
+            for n2 < count {
+                if biggest(&rest) is Some(at) {
+                    let _ = result.withMut(at, (x: &mut Int) => {
+                        *x = *x + 1
+                    })
+                    let _ = rest.withMut(at, (x: &mut i128) => {
+                        *x = -1
+                    })
+                }
+                n2 = n2 + 1
+            }
+            let mut bad = false
+            let mut violSum: i128 = 0
+            let mut clamped = Array.empty[Int]()
+            for i in 0..n {
+                clamped.push(0)
+            }
+            for i in 0..n {
+                if !(frozenAt(&frozen, i)) && weightAt(kids, i) > 0 {
+                    let cur = result.get(i) || 0
+                    let sizing = sizingAt(kids, i)
+                    let lo = lowOf(sizing)
+                    let hi = highOf(sizing)
+                    let next = math.min(math.max(cur, lo), hi)
+                    let _ = clamped.withMut(i, (x: &mut Int) => {
+                        *x = next
+                    })
+                    if next != cur {
+                        bad = true
+                        violSum = violSum + next.toI128()
+                    }
+                }
+            }
+            if !bad {
+                done = true
+            } else if violSum <= pool {
+                for i in 0..n {
+                    if !(frozenAt(&frozen, i)) && weightAt(kids, i) > 0 {
+                        let cur = result.get(i) || 0
+                        let next = clamped.get(i) || 0
+                        if next != cur {
+                            let _ = result.withMut(i, (x: &mut Int) => {
+                                *x = next
+                            })
+                            let _ = frozen.withMut(i, (x: &mut Bool) => {
+                                *x = true
+                            })
+                        }
+                    }
+                }
+                pool = pool - violSum
+            } else {
+                let mut remain = pool
+                for i in 0..n {
+                    if !(frozenAt(&frozen, i)) && weightAt(kids, i) > 0 {
+                        let cur = result.get(i) || 0
+                        let next = clamped.get(i) || 0
+                        if next != cur {
+                            let got = if remain < next.toI128() {
+                                remain.toInt() || 0
+                            } else {
+                                next
+                            }
+                            let _ = result.withMut(i, (x: &mut Int) => {
+                                *x = got
+                            })
+                            let _ = frozen.withMut(i, (x: &mut Bool) => {
+                                *x = true
+                            })
+                            remain = remain - got.toI128()
+                        }
+                    }
+                }
+                for i in 0..n {
+                    if !(frozenAt(&frozen, i)) && weightAt(kids, i) > 0 {
+                        let _ = result.withMut(i, (x: &mut Int) => {
+                            *x = 0
+                        })
+                        let _ = frozen.withMut(i, (x: &mut Bool) => {
+                            *x = true
+                        })
+                    }
+                }
+                pool = 0
+            }
         }
     }
-    let count = extra.toInt() || 0
-    let mut n2: i64 = 0
-    for n2 < count {
-        if biggest(&rest) is Some(at) {
-            let _ = out.withMut(at, (x: &mut Int) => {
-                *x = *x + 1
-            })
-            let _ = rest.withMut(at, (x: &mut i128) => {
-                *x = -1
-            })
-        }
-        n2 = n2 + 1
-    }
-    out
+    result
 }
 
 pure fn sizingAt[M](kids: &Array[Node[M]], i: usize) -> Sizing {
@@ -505,9 +617,33 @@ pure fn sizingAt[M](kids: &Array[Node[M]], i: usize) -> Sizing {
 pure fn weightAt[M](kids: &Array[Node[M]], i: usize) -> Int {
     match sizingAt(kids, i) {
         FixedAt(c) -> 0
-        Weighted(w) -> math.max(0, w)
+        Weighted(w, _, _) -> math.max(0, w)
+        Bounded(_, _) -> 0
         Auto -> 0
     }
+}
+
+pure fn lowOf(s: Sizing) -> Int {
+    match s {
+        Weighted(_, lo, _) -> lo
+        Bounded(lo, _) -> lo
+        _ -> 0
+    }
+}
+
+pure fn highOf(s: Sizing) -> Int {
+    match s {
+        Weighted(_, _, hi) -> hi
+        Bounded(_, hi) -> hi
+        _ -> unboundedShare
+    }
+}
+
+pure fn frozenAt(xs: &Array[Bool], i: usize) -> Bool {
+    if xs.get(i) is Some(v) {
+        return v
+    }
+    false
 }
 
 pure fn biggest(rest: &Array[i128]) -> usize? {
@@ -528,16 +664,20 @@ pure fn biggest(rest: &Array[i128]) -> usize? {
     Some(at)
 }
 
+const unboundedShare: Int = 9223372036854775807
+
 type Sizing =
     | FixedAt(cells: Int)
-    | Weighted(weight: Int)
+    | Weighted(weight: Int, min: Int, max: Int)
+    | Bounded(min: Int, max: Int)
     | Auto
 
 pure fn sizing[M](n: &Node[M]) -> Sizing {
     match n {
         Fixed(cells, kid) -> Sizing.FixedAt(cells)
-        Grow(weight, kid) -> Sizing.Weighted(weight)
+        Grow(weight, kid) -> growSizing(weight, kid)
         Spacer(cells) -> Sizing.FixedAt(cells)
+        Bounds(min, max, kid) -> boundsSizing(min, max, kid)
         Styled(st, kid) -> through(kid)
         OnKey(h, kid) -> through(kid)
         OnMouse(h, kid) -> through(kid)
@@ -554,7 +694,41 @@ pure fn sizing[M](n: &Node[M]) -> Sizing {
         Column(kids) -> Sizing.Auto
         Row(kids) -> Sizing.Auto
         Bordered(b, edge, kid) -> Sizing.Auto
-        Sized(build) -> Sizing.Weighted(1)
+        Sized(build) -> Sizing.Weighted(1, 0, unboundedShare)
+    }
+}
+
+pure fn growSizing[M](weight: Int, kid: &alloc.Box[Node[M]]) -> Sizing {
+    match through(kid) {
+        Bounded(lo, hi) -> Sizing.Weighted(weight, lo, hi)
+        Weighted(_, lo, hi) -> Sizing.Weighted(weight, lo, hi)
+        _ -> Sizing.Weighted(weight, 0, unboundedShare)
+    }
+}
+
+pure fn lowBound(min: Int) -> Int {
+    math.max(0, min)
+}
+
+pure fn highBound(min: Int, max: Int) -> Int {
+    math.max(lowBound(min), max)
+}
+
+pure fn boundsSizing[M](min: Int, max: Int, kid: &alloc.Box[Node[M]]) -> Sizing {
+    let lo = lowBound(min)
+    let hi = highBound(min, max)
+    match through(kid) {
+        Weighted(w, clo, chi) -> {
+            let mlo = math.max(clo, lo)
+            let mhi = math.max(mlo, math.min(chi, hi))
+            Sizing.Weighted(w, mlo, mhi)
+        }
+        Bounded(clo, chi) -> {
+            let mlo = math.max(clo, lo)
+            let mhi = math.max(mlo, math.min(chi, hi))
+            Sizing.Bounded(mlo, mhi)
+        }
+        _ -> Sizing.Bounded(lo, hi)
     }
 }
 
@@ -602,6 +776,7 @@ pure fn outerSize[M](n: &Node[M], axis: Axis, cross: Int, lk: Look) -> Int {
         Fixed(cells, kid) -> math.max(0, cells)
         Grow(weight, kid) -> 0
         Spacer(cells) -> math.max(0, cells)
+        Bounds(_, _, kid) -> outerSizeKid(kid, axis, cross, lk)
         Styled(st, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnKey(h, kid) -> outerSizeKid(kid, axis, cross, lk)
         OnMouse(h, kid) -> outerSizeKid(kid, axis, cross, lk)
@@ -771,6 +946,7 @@ pure fn spotIn[M](n: &Node[M], x: Int, y: Int, cols: Int, rows: Int, lk: Look) -
         Fixed(cells, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Grow(weight, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Spacer(_) -> None
+        Bounds(_, _, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Styled(st, kid) -> spotOnly(kid, x, y, cols, rows, lk)
         Bordered(b, edge, kid) -> {
             let slot = inner(cols, rows)

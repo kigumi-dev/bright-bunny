@@ -13,6 +13,7 @@ pub type Node[M] =
     | Fixed(cells: Int, kid: alloc.Box[Node[M]])
     | Grow(weight: Int, kid: alloc.Box[Node[M]])
     | Spacer(cells: Int)
+    | Bounds(min: Int, max: Int, kid: alloc.Box[Node[M]])
     | Styled(style: sty.Style, kid: alloc.Box[Node[M]])
     | Bordered(border: sty.Border, edge: sty.Style, kid: alloc.Box[Node[M]])
     | OnKey(handler: pure fn(key.Key) -> M?, kid: alloc.Box[Node[M]])
@@ -70,6 +71,13 @@ pub pure fn flex[M](kid: Node[M], weight: Int) -> Node[M] {
 /// no room.
 pub pure fn spacer[M](cells: Int) -> Node[M] {
     Node.Spacer(cells)
+}
+
+/// Keeps a grow child's share within `[min, max]`, redistributing the rest to
+/// the other children. A min below zero becomes zero and a max below min
+/// becomes min. Around a non-grow child the bounds clamp its content size.
+pub pure fn bounds[M](kid: Node[M], min: Int, max: Int) -> Node[M] {
+    Node.Bounds(min, max, alloc.Box.new(kid))
 }
 
 /// Draws the subtree with the style applied to every cell it covers. Each line
@@ -261,6 +269,7 @@ pub pure fn mapNode[A, B](n: Node[A], f: escaping pure fn(A) -> B) -> Node[B] {
         Fixed(cells, kid) -> Node.Fixed(cells, mapKid(kid, f))
         Grow(weight, kid) -> Node.Grow(weight, mapKid(kid, f))
         Spacer(cells) -> Node.Spacer(cells)
+        Bounds(min, max, kid) -> Node.Bounds(min, max, mapKid(kid, f))
         Styled(st, kid) -> Node.Styled(st, mapKid(kid, f))
         Bordered(b, edge, kid) -> Node.Bordered(b, edge, mapKid(kid, f))
         OnKey(h, kid) -> Node.OnKey((e) => h(e).map(f), mapKid(kid, f))
