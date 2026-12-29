@@ -102,6 +102,11 @@ pub fn runRequest[Model, M, H: Fn[fn(kind: String, payload: String) -> RequestRe
     runOnHost(host, app, start, options(), handler)
 }
 
+/// Like `runOptions`, with a handler for `Cmd.Request`.
+pub fn runOptionsRequest[Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](host: os.Host, app: App[Model, M], start: Step[Model, M], opts: Options[M], handler: H) -> Model! {
+    runOnHost(host, app, start, opts, handler)
+}
+
 /// Runs the app against any backend, answering the model it ended with.
 pub fn runWith[B: Backend, Model, M](b: B, profile: sty.Profile, app: App[Model, M]) -> Model! {
     let start = (app.init)()
@@ -123,6 +128,11 @@ pub fn runWithOptions[B: Backend, Model, M](b: B, lk: Look, app: App[Model, M], 
 pub fn runWithRequest[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](b: B, profile: sty.Profile, app: App[Model, M], handler: H) -> Model! {
     let start = (app.init)()
     loopBody(b, lookFor(profile), app, start, options(), None, handler)
+}
+
+/// Like `runWithOptions`, with a handler for `Cmd.Request`.
+pub fn runWithOptionsRequest[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> RequestResult]](b: B, lk: Look, app: App[Model, M], start: Step[Model, M], opts: Options[M], handler: H) -> Model! {
+    loopBody(b, lk, app, start, opts, None, handler)
 }
 
 fn rejectRequest(kind: String, payload: String) -> RequestResult {

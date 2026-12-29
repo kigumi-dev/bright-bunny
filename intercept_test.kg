@@ -43,3 +43,29 @@ test "keys the input handler leaves alone reach the view" {
     let m = handled(open, Array.of[Bytes]("x".toBytes()))?
     test.expectEq(m.log, "x")?
 }
+
+fn answered(kind: String, payload: String) -> RequestResult {
+    RequestResult.RequestOk("${kind}:${payload}")
+}
+
+pure fn heard(r: RequestResult) -> AsMsg {
+    match r {
+        RequestOk(message) -> AsMsg.Mark(message)
+        RequestErr(_) -> AsMsg.Mark("err")
+    }
+}
+
+test "a request handler works together with options and a given start" {
+    let s = script(20, 1, Array.of[Bytes]("\u{3}".toBytes()), 1)
+    let mut opts = options[AsMsg]()
+    opts.inputHandler = Some(forceQuit)
+    let start = starting(4, Cmd.Request("k", "p", heard))
+    let app = App {
+        init: () => starting(4, Cmd.NoCmd)
+        update: asStep
+        view: sealed
+        subs: asSubs
+    }
+    let m = runWithOptionsRequest(s.clone(), lookFor(sty.Profile.NoColor), app, start, opts, answered)?
+    test.expectEq(m.log, "k:p!")?
+}
