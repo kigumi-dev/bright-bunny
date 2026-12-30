@@ -67,7 +67,7 @@ pure fn view(m: &Model) -> tui.Node[Msg] {
     let body: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.Node.Text(""), tui.styled(tui.Node.Text("  count   ${m.count}"), countStyle(m.count)), tui.styled(tui.Node.Text("  ticks   ${m.ticks}"), sty.plain().withDim(true)), tui.Node.Text("  emoji   \u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467} \u{1f1ef}\u{1f1f5} \u{1f44d}\u{1f3fd}")))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" kigumi tui — counter "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" +/- change   r reset   q quit "), sty.plain().withDim(true))
-    let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
+    let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.grow(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
     screen
         |> tui.onKeyName("+", Msg.Increment)
         |> tui.onKeyName("-", Msg.Decrement)

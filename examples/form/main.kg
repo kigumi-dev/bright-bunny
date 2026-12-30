@@ -81,14 +81,14 @@ pure fn field(i: &w.Input, label: String, hint: String, at: Int, on: Bool) -> tu
         let value = w.inputWith(content.concat(""), caret, cols)
         tui.mapNode(w.inputView(&value, on, &appearance), (x: w.InputMsg) => Msg.Edit(at, x))
     })
-    tui.row(Array.of[tui.Node[Msg]](tui.fixed(tui.Node.Text(" ${label}"), 7), tui.flex(input, 1)))
+    tui.row(Array.of[tui.Node[Msg]](tui.fixed(tui.Node.Text(" ${label}"), 7), tui.grow(input, 1)))
 }
 
 pure fn layout(m: &Model) -> tui.Node[Msg] {
-    let rows: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(field(&m.name, "name", "your name", 0, m.on == 0), 1), tui.fixed(tui.empty[Msg](), 1), tui.fixed(field(&m.host, "host", "example.com", 1, m.on == 1), 1), tui.flex(tui.empty[Msg](), 1)))
+    let rows: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(field(&m.name, "name", "your name", 0, m.on == 0), 1), tui.fixed(tui.empty[Msg](), 1), tui.fixed(field(&m.host, "host", "example.com", 1, m.on == 1), 1), tui.grow(tui.empty[Msg](), 1)))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" kigumi tui — form "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" tab/shift+tab move   ctrl+a/e/k/u/w edit   ctrl+c quit "), sty.plain().withDim(true))
-    let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(rows, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
+    let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.grow(tui.bordered(rows, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
     // Reserve goes directly around the subtree whose keys are being claimed,
     // under the bindings that claim them. Without it a widget that grabs every
     // rune would make the app unquittable.

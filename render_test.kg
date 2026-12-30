@@ -51,7 +51,7 @@ test "column splits the height" {
 }
 
 test "column gives fixed children their rows" {
-    let n: Node[M] = column(Array.of[Node[M]](fixed(Node.Text("top"), 1), flex(Node.Text("body"), 1)))
+    let n: Node[M] = column(Array.of[Node[M]](fixed(Node.Text("top"), 1), grow(Node.Text("body"), 1)))
     let out = render(&n, 4, 3, sty.Profile.NoColor)
     shape(&out, 4, 3)?
     test.expectEq(out.get(0) || "", "top ")?
@@ -65,14 +65,14 @@ test "row splits the width" {
 }
 
 test "row honours fixed widths" {
-    let n: Node[M] = row(Array.of[Node[M]](fixed(Node.Text("xy"), 2), flex(Node.Text("rest"), 1)))
+    let n: Node[M] = row(Array.of[Node[M]](fixed(Node.Text("xy"), 2), grow(Node.Text("rest"), 1)))
     let out = render(&n, 6, 1, sty.Profile.NoColor)
     shape(&out, 6, 1)?
     test.expectEq(out.get(0) || "", "xyrest")?
 }
 
 test "the remainder goes to the flexible child" {
-    let n: Node[M] = row(Array.of[Node[M]](flex(Node.Text("a"), 1), flex(Node.Text("b"), 1), flex(Node.Text("c"), 1)))
+    let n: Node[M] = row(Array.of[Node[M]](grow(Node.Text("a"), 1), grow(Node.Text("b"), 1), grow(Node.Text("c"), 1)))
     let out = render(&n, 7, 1, sty.Profile.NoColor)
     shape(&out, 7, 1)?
 }
@@ -84,7 +84,7 @@ test "a zero-sized box renders nothing" {
 }
 
 test "nested rows and columns stay rectangular" {
-    let n: Node[M] = column(Array.of[Node[M]](fixed(Node.Text("header"), 1), flex(row(Array.of[Node[M]](flex(Node.Text("left"), 1), flex(Node.Text("right"), 2))), 1)))
+    let n: Node[M] = column(Array.of[Node[M]](fixed(Node.Text("header"), 1), grow(row(Array.of[Node[M]](grow(Node.Text("left"), 1), grow(Node.Text("right"), 2))), 1)))
     shape(&render(&n, 11, 4, sty.Profile.NoColor), 11, 4)?
 }
 
@@ -132,7 +132,7 @@ test "a styled border keeps the box rectangular" {
 }
 
 test "borders nest inside a layout" {
-    let n: Node[M] = row(Array.of[Node[M]](flex(bordered(Node.Text("l"), sty.square(), sty.plain()), 1), flex(bordered(Node.Text("r"), sty.square(), sty.plain()), 1)))
+    let n: Node[M] = row(Array.of[Node[M]](grow(bordered(Node.Text("l"), sty.square(), sty.plain()), 1), grow(bordered(Node.Text("r"), sty.square(), sty.plain()), 1)))
     let out = render(&n, 8, 3, sty.Profile.NoColor)
     shape(&out, 8, 3)?
     test.expectEq(out.get(0) || "", "┌──┐┌──┐")?
@@ -156,14 +156,14 @@ test "a box smaller than its child count still shows the first children" {
 }
 
 test "one spare cell goes to the widest claim, not the last child" {
-    let n: Node[Int] = row(Array.of[Node[Int]](flex(Node.Text("aaaa"), 1), flex(Node.Text("bbbb"), 2)))
+    let n: Node[Int] = row(Array.of[Node[Int]](grow(Node.Text("aaaa"), 1), grow(Node.Text("bbbb"), 2)))
     let lines = render(&n, 4, 1, sty.Profile.NoColor)
     // 4 cells over weights 1 and 2: exact shares are 1.33 and 2.67.
     test.expectEq(lines.get(0) || "", "abbb")?
 }
 
 test "shares always add up to the whole axis" {
-    let n: Node[Int] = column(Array.of[Node[Int]](flex(Node.Text("a"), 1), flex(Node.Text("b"), 1), flex(Node.Text("c"), 1)))
+    let n: Node[Int] = column(Array.of[Node[Int]](grow(Node.Text("a"), 1), grow(Node.Text("b"), 1), grow(Node.Text("c"), 1)))
     for rows in 1..9 {
         let lines = render(&n, 1, rows, sty.Profile.NoColor)
         test.expectEq(lines.len().toInt() || 0, rows)?
@@ -181,7 +181,7 @@ test "a fixed child cannot claim more of the axis than the box has" {
 }
 
 test "a fixed child larger than the box leaves nothing for the rest" {
-    let n: Node[Int] = row(Array.of[Node[Int]](fixed(Node.Text("aaaaaaaaaa"), 10), flex(Node.Text("bbbb"), 1)))
+    let n: Node[Int] = row(Array.of[Node[Int]](fixed(Node.Text("aaaaaaaaaa"), 10), grow(Node.Text("bbbb"), 1)))
     test.expectEq(render(&n, 4, 1, sty.Profile.NoColor).get(0) || "", "aaaa")?
 }
 
@@ -224,12 +224,12 @@ test "an ansi node keeps sgr and drops other escapes" {
 }
 
 test "huge flex weights share without overflowing" {
-    let kids = Array.of[Node[M]](flex(Node.Text("a"), 4611686018427387904), flex(Node.Text("b"), 4611686018427387904))
+    let kids = Array.of[Node[M]](grow(Node.Text("a"), 4611686018427387904), grow(Node.Text("b"), 4611686018427387904))
     test.expectEq(shares(&kids, 10), Array.of(5, 5))?
 }
 
 test "a negative fixed size claims nothing" {
-    let kids = Array.of[Node[M]](fixed(Node.Text("a"), -5), flex(Node.Text("b"), 1))
+    let kids = Array.of[Node[M]](fixed(Node.Text("a"), -5), grow(Node.Text("b"), 1))
     test.expectEq(shares(&kids, 10), Array.of(0, 10))?
 }
 
@@ -242,7 +242,7 @@ test "text takes its content height unless flexed" {
 }
 
 test "a sized node sees the box the layout gave it" {
-    let n: Node[M] = column(Array.of[Node[M]](flex(sized((cols: Int, rows: Int) => Node.Text("${cols}x${rows}")), 1)))
+    let n: Node[M] = column(Array.of[Node[M]](grow(sized((cols: Int, rows: Int) => Node.Text("${cols}x${rows}")), 1)))
     let lines = render(&n, 7, 2, sty.Profile.NoColor)
     test.expectEq(lines.get(0) || "", "7x2    ")?
 }

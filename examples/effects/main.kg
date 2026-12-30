@@ -99,7 +99,7 @@ pure fn view(m: &Model) -> tui.Node[Msg] {
     let body: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.Node.Text(""), tui.styled(tui.Node.Text("  ${m.log}"), sty.plain().withBold(true)), tui.Node.Text(""), tui.styled(tui.Node.Text("  After has fired ${m.ticks} time(s)"), sty.plain().withDim(true))))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" bright-bunny — effects "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" r read   s spawn   w task   p print   q quit "), sty.plain().withDim(true))
-    let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.flex(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
+    let screen: tui.Node[Msg] = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.grow(tui.bordered(body, sty.rounded(), sty.plain().withFg(sty.blue())), 1), tui.fixed(help, 1)))
     screen
         |> tui.onKeyName("r", Msg.Ask)
         |> tui.onKeyName("s", Msg.Launch)

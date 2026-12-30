@@ -110,7 +110,7 @@ pure fn fmlUpdate(m: Form, msg: FormMsg) -> Step[Form, FormMsg] {
 }
 
 pure fn fmlLayout(m: &Form) -> Node[FormMsg] {
-    column(Array.of[Node[FormMsg]](fixed(mapNode(fldView(&m.name, "name ", m.on == 0), (x: FldMsg) => FormMsg.Edit(0, x)), 1), fixed(mapNode(fldView(&m.host, "host ", m.on == 1), (x: FldMsg) => FormMsg.Edit(1, x)), 1), flex(empty[FormMsg](), 1)))
+    column(Array.of[Node[FormMsg]](fixed(mapNode(fldView(&m.name, "name ", m.on == 0), (x: FldMsg) => FormMsg.Edit(0, x)), 1), fixed(mapNode(fldView(&m.host, "host ", m.on == 1), (x: FldMsg) => FormMsg.Edit(1, x)), 1), grow(empty[FormMsg](), 1)))
         |> reserve(Array.of[String]("tab", "shift+tab", "ctrl+c"))
         |> onKeyName("tab", FormMsg.Ahead)
         |> onKeyName("shift+tab", FormMsg.Astern)
@@ -356,8 +356,8 @@ test "the focused stop is the only one drawn as focused" {
 }
 
 test "gating a subtree does not move anything on the screen" {
-    let open: Node[FormMsg] = column(Array.of[Node[FormMsg]](fixed(Node.Text("a"), 2), flex(Node.Text("b"), 1)))
-    let gated: Node[FormMsg] = column(Array.of[Node[FormMsg]](fixed(Node.Text("a"), 2) |> focus(false) |> reserve(Array.of[String]("tab")), inert(cursorAt(flex(Node.Text("b"), 1), 0, 0))))
+    let open: Node[FormMsg] = column(Array.of[Node[FormMsg]](fixed(Node.Text("a"), 2), grow(Node.Text("b"), 1)))
+    let gated: Node[FormMsg] = column(Array.of[Node[FormMsg]](fixed(Node.Text("a"), 2) |> focus(false) |> reserve(Array.of[String]("tab")), inert(cursorAt(grow(Node.Text("b"), 1), 0, 0))))
     let a = render(&open, 4, 5, sty.Profile.NoColor)
     let b = render(&gated, 4, 5, sty.Profile.NoColor)
     test.expectEq(array.join(&a, "|"), array.join(&b, "|"))?
@@ -365,7 +365,7 @@ test "gating a subtree does not move anything on the screen" {
 
 test "a handler no longer eats its child's sizing" {
     // `onKey(fixed(x, 1))` used to fall through to `Auto` and lose the row.
-    let n: Node[FormMsg] = column(Array.of[Node[FormMsg]](onKey(fixed(Node.Text("a"), 1), fmlDeaf), flex(Node.Text("b"), 1)))
+    let n: Node[FormMsg] = column(Array.of[Node[FormMsg]](onKey(fixed(Node.Text("a"), 1), fmlDeaf), grow(Node.Text("b"), 1)))
     let out = render(&n, 3, 4, sty.Profile.NoColor)
     test.expectEq(out.get(0) || "", "a  ")?
     test.expectEq(out.get(1) || "", "b  ")?
@@ -399,7 +399,7 @@ test "an unfocused stop cannot park the cursor even when it asks" {
 
 test "the caret is resolved through borders and rows" {
     let f = Fld { text: "ab" }
-    let inner: Node[FldMsg] = row(Array.of[Node[FldMsg]](fixed(Node.Text("|"), 4), flex(fldView(&f, "", true), 1)))
+    let inner: Node[FldMsg] = row(Array.of[Node[FldMsg]](fixed(Node.Text("|"), 4), grow(fldView(&f, "", true), 1)))
     let n: Node[FldMsg] = bordered(column(Array.of[Node[FldMsg]](fixed(Node.Text("title"), 1), fixed(inner, 1))), sty.rounded(), sty.plain())
     if cursorOf(&n, 20, 6) is Some(sp) {
         // One for the frame, one row for the title, four cells for the gutter,
@@ -618,7 +618,7 @@ test "dispatchAt gives a sized subtree the real box" {
 
 pure fn sizedRow(c: Int, r: Int) -> Node[Int] {
     let _ = r
-    row(Array.of[Node[Int]](fixed(Node.Text("left"), 10), flex(sized((cols: Int, rows: Int) => Node.Text("x") |> onKey((k: key.Key) => Some(cols))), 1)))
+    row(Array.of[Node[Int]](fixed(Node.Text("left"), 10), grow(sized((cols: Int, rows: Int) => Node.Text("x") |> onKey((k: key.Key) => Some(cols))), 1)))
 }
 
 test "dispatchAt builds a Sized node with its own box" {
@@ -633,7 +633,7 @@ test "dispatchAt builds a Sized node with its own box" {
 }
 
 test "focus traversal gives a Sized node the same box" {
-    let n: Node[FormMsg] = row(Array.of[Node[FormMsg]](fixed(Node.Text("left"), 10), flex(sized((cols: Int, rows: Int) => {
+    let n: Node[FormMsg] = row(Array.of[Node[FormMsg]](fixed(Node.Text("left"), 10), grow(sized((cols: Int, rows: Int) => {
         let _ = rows
         if cols == 90 {
             focus(Node.Text("x"), true)

@@ -319,7 +319,7 @@ pure fn update(m: Model, msg: Msg) -> tui.Step[Model, Msg] {
 
 pure fn panel[M](title: String, kid: tui.Node[M], edge: sty.Style) -> tui.Node[M] {
     let bar: tui.Node[M] = tui.styled(tui.Node.Text(" ${title} "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
-    tui.bordered(tui.column(Array.of[tui.Node[M]](tui.fixed(bar, 1), tui.flex(kid, 1))), sty.rounded(), edge)
+    tui.bordered(tui.column(Array.of[tui.Node[M]](tui.fixed(bar, 1), tui.grow(kid, 1))), sty.rounded(), edge)
 }
 
 pure fn view(m: &Model) -> tui.Node[Msg] {
@@ -335,12 +335,12 @@ pure fn view(m: &Model) -> tui.Node[Msg] {
     let logs: tui.Node[Msg] = tui.mapNode(w.viewportView(&m.logs, false, &viewportLook), (x: w.ViewportMsg) => Msg.Viewport(x))
     let events: tui.Node[Msg] = tui.mapNode(w.listView(&m.events, false, &listLook), (x: w.ListMsg) => Msg.List(x))
     let filter: tui.Node[Msg] = tui.mapNode(w.inputView(&m.filter, true, &inputLook), (x: w.InputMsg) => Msg.Input(x))
-    let top = tui.row(Array.of[tui.Node[Msg]](tui.flex(panel("cpu", cpu, sty.plain().withFg(sty.cyan())), 1), tui.flex(panel("memory", mem, sty.plain().withFg(sty.blue())), 1), tui.flex(panel("disk", disk, sty.plain().withFg(sty.green())), 1), tui.flex(panel("network", net, sty.plain().withFg(sty.yellow())), 1)))
-    let right = tui.column(Array.of[tui.Node[Msg]](tui.fixed(panel("filter", filter, sty.plain().withFg(sty.green())), 4), tui.flex(panel("logs", logs, sty.plain().withFg(sty.yellow())), 1), tui.fixed(panel("events", events, sty.plain().withFg(sty.magenta())), 8)))
-    let bottom = tui.row(Array.of[tui.Node[Msg]](tui.flex(panel("processes", procs, sty.plain().withFg(sty.blue())), 2), tui.flex(right, 1)))
+    let top = tui.row(Array.of[tui.Node[Msg]](tui.grow(panel("cpu", cpu, sty.plain().withFg(sty.cyan())), 1), tui.grow(panel("memory", mem, sty.plain().withFg(sty.blue())), 1), tui.grow(panel("disk", disk, sty.plain().withFg(sty.green())), 1), tui.grow(panel("network", net, sty.plain().withFg(sty.yellow())), 1)))
+    let right = tui.column(Array.of[tui.Node[Msg]](tui.fixed(panel("filter", filter, sty.plain().withFg(sty.green())), 4), tui.grow(panel("logs", logs, sty.plain().withFg(sty.yellow())), 1), tui.fixed(panel("events", events, sty.plain().withFg(sty.magenta())), 8)))
+    let bottom = tui.row(Array.of[tui.Node[Msg]](tui.grow(panel("processes", procs, sty.plain().withFg(sty.blue())), 2), tui.grow(right, 1)))
     let title: tui.Node[Msg] = tui.styled(tui.Node.Text(" hytop-style bench  ${m.cols}x${m.rows}  frame ${m.tick} "), sty.plain().withFg(sty.black()).withBg(sty.cyan()).withBold(true))
     let help: tui.Node[Msg] = tui.styled(tui.Node.Text(" 8 widgets   50 ms redraw   q quit "), sty.plain().withDim(true))
-    let screen = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.fixed(top, upperHeight(m.rows)), tui.flex(bottom, 1), tui.fixed(help, 1)))
+    let screen = tui.column(Array.of[tui.Node[Msg]](tui.fixed(title, 1), tui.fixed(top, upperHeight(m.rows)), tui.grow(bottom, 1), tui.fixed(help, 1)))
     screen
         |> tui.onKeyName("q", Msg.Leave)
         |> tui.onKeyName("ctrl+c", Msg.Leave)

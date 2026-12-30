@@ -307,7 +307,7 @@ pure fn cellWidthNode(node: tui.Node[TableMsg], col: &Column, fitW: Int) -> tui.
         } else {
             n
         })
-        ColWidth.Grow(w) -> tui.flex(node, if w <= 0 {
+        ColWidth.Grow(w) -> tui.grow(node, if w <= 0 {
             1
         } else {
             w
