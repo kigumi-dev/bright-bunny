@@ -292,6 +292,8 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
     let mut interrupted = false
     let mut repaint = false
     let mut dirty = true
+    // True while `view` and `hs` match the model; cleared wherever `dirty` is set.
+    let mut viewFresh = false
     let mut size = initialSize(&b)
     let mut view = (app.view)(&model)
     let mut shown = display(screenOf(&view) || defaultMode, mouseMode)
@@ -341,6 +343,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                     alarms.appendAll(nextAlarms)
                     fx.appendAll(nextEffects)
                     dirty = true
+                    viewFresh = false
                 }
                 Start(run, group, scope) -> {
                     flight.add(group)
@@ -393,6 +396,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                         alarms.appendAll(loadedAlarms)
                         fx.appendAll(loadedEffects)
                         dirty = true
+                        viewFresh = false
                     }
                 }
                 Launch(program, args, tag) -> {
@@ -411,6 +415,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                     alarms.appendAll(ranAlarms)
                     fx.appendAll(ranEffects)
                     dirty = true
+                    viewFresh = false
                 }
                 Ask(kind, payload, tag) -> {
                     let answer = handler(kind, payload)
@@ -425,6 +430,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                     alarms.appendAll(askedAlarms)
                     fx.appendAll(askedEffects)
                     dirty = true
+                    viewFresh = false
                 }
                 Say(text) -> {
                     if shown.print(&b, text)? {
@@ -475,20 +481,23 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             break
         }
 
-        let want = screenOf(&view) || defaultMode
-        if !sameMode(want, shown.mode) {
-            shown.leave(&b)?
-            shown.mode = want
-            shown.enter(&b)?
-            repaint = true
-        }
         if repaint {
             repaint = false
             shown.forget()
             dirty = true
+            viewFresh = false
         }
         if dirty {
-            view = (app.view)(&model)
+            if !viewFresh {
+                view = (app.view)(&model)
+                viewFresh = true
+            }
+            let want = screenOf(&view) || defaultMode
+            if !sameMode(want, shown.mode) {
+                shown.leave(&b)?
+                shown.mode = want
+                shown.enter(&b)?
+            }
             shown.paint(&b, &view, &size, lk)?
             hs = handlersLook(&view, size.cols, viewRows(shown.mode, &view, &size, lk), lk)
             dirty = false
@@ -534,6 +543,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                 alarms.appendAll(nextAlarms)
                 fx.appendAll(nextEffects)
                 dirty = true
+                viewFresh = false
             }
             fx.appendAll(flight.settle(group))
         }
@@ -555,6 +565,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                     alarms.appendAll(nextAlarms)
                     fx.appendAll(nextEffects)
                     dirty = true
+                    viewFresh = false
                 }
                 inbox = Some(live)
             }
@@ -640,6 +651,11 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             let hit = if first is Some(_) {
                 first
             } else {
+                if !viewFresh {
+                    view = (app.view)(&model)
+                    hs = handlersLook(&view, size.cols, viewRows(shown.mode, &view, &size, lk), lk)
+                    viewFresh = true
+                }
                 match event {
                     keys.Event.KeyPress(k) -> dispatchKey(&hs, k)
                     keys.Event.Paste(t) -> dispatchPasted(&hs, t)
@@ -662,8 +678,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
                 alarms.appendAll(nextAlarms)
                 fx.appendAll(nextEffects)
                 dirty = true
-                view = (app.view)(&model)
-                hs = handlersLook(&view, size.cols, viewRows(shown.mode, &view, &size, lk), lk)
+                viewFresh = false
             }
         }
 
@@ -693,6 +708,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             alarms.appendAll(grownAlarms)
             fx.appendAll(grownEffects)
             dirty = true
+            viewFresh = false
         }
 
         if !requested {
@@ -711,6 +727,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             fx.appendAll(tickedEffects)
             if tickedFired {
                 dirty = true
+                viewFresh = false
             }
         }
 
@@ -728,6 +745,7 @@ fn loopBody[B: Backend, Model, M, H: Fn[fn(kind: String, payload: String) -> Req
             fx.appendAll(rungEffects)
             if rungGroups.len() > 0 {
                 dirty = true
+                viewFresh = false
             }
             for g in rungGroups {
                 fx.appendAll(flight.settle(g))

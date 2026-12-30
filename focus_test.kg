@@ -476,6 +476,15 @@ test "tab moves focus and the next keys go to the next field" {
     test.expectEq(w.contains("name abcd"), false)?
 }
 
+test "keys arriving in one read follow a focus change between them" {
+    let s = script(40, 4, fmlBytes("ab\tcd", "\u{3}"), 1)
+    let _ = runWith(s.clone(), sty.Profile.NoColor, fmlAppWith(fmlView))?
+    let w = array.join(&s.writes(), "")
+    test.expectEq(w.contains("name ab"), true)?
+    test.expectEq(w.contains("host cd"), true)?
+    test.expectEq(w.contains("name abcd"), false)?
+}
+
 test "shift+tab off the wire walks the ring backwards" {
     let s = script(40, 4, fmlBytes("\u{1b}[Z", "q", "\u{3}"), 1)
     let _ = runWith(s.clone(), sty.Profile.NoColor, fmlAppWith(fmlView))?
